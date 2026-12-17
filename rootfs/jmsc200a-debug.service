@@ -1,0 +1,11 @@
+[Unit]
+Description=jmsc200a rescue boot diagnostics + fallback shell
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/jmsc200a-debug
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=jmsc200a: restore the good kernel if a trial kernel did not boot
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/jmsc200a-trial-repair
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

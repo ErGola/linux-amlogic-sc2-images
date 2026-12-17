@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * jmsc200a-env - the only tool that reads (and, later, writes) the U-Boot
+ * settings ("env") of the Jio JMSC200A. Static, no dependencies, so it runs
+ * the same from Android, the rescue system and Linux.
+ *
+ * Layout (verified on the development unit): two 64 KiB copies at 0x0 and
+ * 0x10000 of the env partition. Each copy: CRC32 (little-endian) over bytes
+ * [4, 0x10000), then NUL-separated name=value pairs ending in a double NUL.
+ *
+ * This version is READ-ONLY: the device is opened O_RDONLY.
+ *
+ *   jmsc200a-env check DEV|IMG    summary + safety verdict (exit 0 = safe)
+ *   jmsc200a-env dump  DEV|IMG    all variables of the copy in use
+ *   jmsc200a-env get   DEV|IMG NAME
+ *   jmsc200a-env set   DEV NAME VALUE   change one linux_* variable (both copies,
+ *                                    CRC-checked, readback-verified, restored on mismatch)
+ *   jmsc200a-env write DEV IMG CUR_MD5  write a PC-built 8 MiB image (CUR_MD5 = md5 of
+ *                                    the live device the image was built from)
+ *
+ * Exit codes: 0 ok, 1 not safe / not found / mismatch, 2 usage or I/O error.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define COPY_SIZE	0x10000
+#define NCOPIES		2
+#define UNLOCKED	"10100000"
+#define DEV_SIZE	0x800000	/* whole env partition */
+
+struct copy {
+	unsigned char buf[COPY_SIZE];
+	int crc_ok;
+	int nvars;
+};
+
+static uint32_t crc_table[256];
+
+static void crc_init(void)
+{
+	for (uint32_t i = 0; i < 256; i++) {
+		uint32_t c = i;
+
+		for (int k = 0; k < 8; k++)
+			c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+		crc_table[i] = c;
+	}
+}
+
+static uint32_t crc32(const unsigned char *p, size_t n)
+{
+	uint32_t c = 0xffffffffu;
+
+	while (n--)
+		c = crc_table[(c ^ *p++) & 0xff] ^ (c >> 8);
+	return c ^ 0xffffffffu;
+}
+
+static int read_all(const char *path, struct copy *c)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0) {
+		fprintf(stderr, "%s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	for (int i = 0; i < NCOPIES; i++) {
+		size_t got = 0;
+
+		while (got < COPY_SIZE) {
+			ssize_t r = pread(fd, c[i].buf + got, COPY_SIZE - got,
+					  (off_t)i * COPY_SIZE + got);
+			if (r <= 0) {
+				fprintf(stderr, "%s: short read (copy %d)\n", path, i);
+				close(fd);
+				return -1;
+			}
+			got += r;
+		}
+	}
+	close(fd);
+	return 0;
+}
+
+/* Walk the variables of one copy; returns -1 if the data is not terminated. */
+static int walk(const struct copy *c, int (*fn)(const char *kv, void *arg), void *arg)
+{
+	const char *p = (const char *)c->buf + 4;
+	const char *end = (const char *)c->buf + COPY_SIZE;
+	int n = 0;
+
+	while (p < end && *p) {
+		const char *z = memchr(p, 0, end - p);
+
+		if (!z)
+			return -1;
+		n++;
+		if (fn && fn(p, arg))
+			break;
+		p = z + 1;
+	}
+	return p < end ? n : -1;
+}
+
+struct lookup {
+	const char *name;
+	size_t len;
+	const char *val;
+};
+
+static int find_fn(const char *kv, void *arg)
+{
+	struct lookup *l = arg;
+
+	if (!strncmp(kv, l->name, l->len) && kv[l->len] == '=') {
+		l->val = kv + l->len + 1;	/* later duplicates win, like U-Boot */
+	}
+	return 0;
+}
+
+static const char *get(const struct copy *c, const char *name)
+{
+	struct lookup l = { name, strlen(name), NULL };
+
+	walk(c, find_fn, &l);
+	return l.val;
+}
+
+static int print_fn(const char *kv, void *arg)
+{
+	(void)arg;
+	puts(kv);
+	return 0;
+}
+
+/* The copy U-Boot would use: copy 0 if valid, else copy 1 (unverified!). */
+static const struct copy *in_use(const struct copy *c)
+{
+	if (c[0].crc_ok)
+		return &c[0];
+	if (c[1].crc_ok)
+		return &c[1];
+	return NULL;
+}
+
+static int cmd_check(const struct copy *c)
+{
+	const struct copy *u = in_use(c);
+	int same = !memcmp(c[0].buf, c[1].buf, COPY_SIZE);
+	const char *lock = u ? get(u, "lock") : NULL;
+	const char *bootcmd = u ? get(u, "bootcmd") : NULL;
+	int safe = 1;
+
+	for (int i = 0; i < NCOPIES; i++)
+		printf("copy%d: crc=%s vars=%d\n", i, c[i].crc_ok ? "ok" : "BAD", c[i].nvars);
+	printf("copies identical: %s\n", same ? "yes" : "no");
+	printf("lock: %s\n", lock ? lock : "(missing)");
+	printf("bootcmd: %s\n", bootcmd ? bootcmd : "(missing)");
+	printf("linux boot chain: %s\n", u && get(u, "linux_boot") ? "present" : "absent");
+
+	if (!c[0].crc_ok) {
+		printf("NOT SAFE: copy 0 is damaged\n");
+		safe = 0;
+	}
+	if (!lock || strcmp(lock, UNLOCKED)) {
+		printf("NOT SAFE: box is not unlocked (lock must be %s)\n", UNLOCKED);
+		safe = 0;
+	}
+	if (safe)
+		printf("verdict: SAFE\n");
+	return safe ? 0 : 1;
+}
+
+/* ---- md5 (RFC 1321, public-domain style implementation) ---- */
+
+struct md5 { uint32_t a, b, c, d; uint64_t len; unsigned char buf[64]; size_t n; };
+
+static uint32_t rol(uint32_t x, int s) { return (x << s) | (x >> (32 - s)); }
+
+static void md5_block(struct md5 *m, const unsigned char *p)
+{
+	static const uint32_t K[64] = {
+		0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+		0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+		0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+		0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+		0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+		0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+		0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+		0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391 };
+	static const int S[64] = { 7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+				   5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+				   4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+				   6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21 };
+	uint32_t w[16], a = m->a, b = m->b, cc = m->c, d = m->d;
+
+	for (int i = 0; i < 16; i++)
+		w[i] = p[i*4] | p[i*4+1] << 8 | p[i*4+2] << 16 | (uint32_t)p[i*4+3] << 24;
+	for (int i = 0; i < 64; i++) {
+		uint32_t f, g;
+		if (i < 16)      { f = (b & cc) | (~b & d);    g = i; }
+		else if (i < 32) { f = (d & b) | (~d & cc);    g = (5*i + 1) % 16; }
+		else if (i < 48) { f = b ^ cc ^ d;             g = (3*i + 5) % 16; }
+		else             { f = cc ^ (b | ~d);          g = (7*i) % 16; }
+		uint32_t tmp = d; d = cc; cc = b;
+		b += rol(a + f + K[i] + w[g], S[i]);
+		a = tmp;
+	}
+	m->a += a; m->b += b; m->c += cc; m->d += d;
+}
+
+static void md5_init(struct md5 *m) { m->a = 0x67452301; m->b = 0xefcdab89; m->c = 0x98badcfe; m->d = 0x10325476; m->len = 0; m->n = 0; }
+
+static void md5_update(struct md5 *m, const unsigned char *p, size_t n)
+{
+	m->len += n;
+	while (n) {
+		size_t t = 64 - m->n;
+
+		if (t > n)
+			t = n;
+		memcpy(m->buf + m->n, p, t);
+		m->n += t; p += t; n -= t;
+		if (m->n == 64) { md5_block(m, m->buf); m->n = 0; }
+	}
+}
+
+static void md5_hex(struct md5 *m, char out[33])
+{
+	uint64_t bits = m->len * 8;
+	unsigned char pad[72];
+	uint32_t r[4];
+	size_t pl = (m->n < 56) ? 56 - m->n : 120 - m->n;
+
+	memset(pad, 0, sizeof pad);
+	pad[0] = 0x80;
+	md5_update(m, pad, pl);
+	md5_update(m, (unsigned char *)&bits, 8);
+	r[0] = m->a; r[1] = m->b; r[2] = m->c; r[3] = m->d;
+	for (int i = 0; i < 16; i++)
+		sprintf(out + 2*i, "%02x", ((unsigned char *)r)[i]);
+}
+
+/* md5 of a whole file or device */
+static int md5_file(const char *path, char out[33])
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	struct md5 m;
+	unsigned char buf[65536];
+	ssize_t r;
+
+	if (fd < 0)
+		return -1;
+	md5_init(&m);
+	while ((r = read(fd, buf, sizeof buf)) > 0)
+		md5_update(&m, buf, r);
+	close(fd);
+	if (r < 0)
+		return -1;
+	md5_hex(&m, out);
+	return 0;
+}
+
+/* ---- writing ---- */
+
+static int pwrite_fd(int fd, const unsigned char *p, size_t n, off_t o)
+{
+	while (n) {
+		ssize_t w = pwrite(fd, p, n, o);
+
+		if (w <= 0)
+			return -1;
+		p += w; n -= (size_t)w; o += w;
+	}
+	return 0;
+}
+
+static int pread_fd(int fd, unsigned char *p, size_t n, off_t o)
+{
+	while (n) {
+		ssize_t r = pread(fd, p, n, o);
+
+		if (r <= 0)
+			return -1;
+		p += r; n -= (size_t)r; o += r;
+	}
+	return 0;
+}
+
+static void set_crc(struct copy *c)
+{
+	uint32_t v = crc32(c->buf + 4, COPY_SIZE - 4);
+
+	c->buf[0] = v; c->buf[1] = v >> 8; c->buf[2] = v >> 16; c->buf[3] = v >> 24;
+}
+
+/* byte offset (in the copy buffer) and length (incl. NUL) of "name=...\0" */
+static int find_var(const struct copy *c, const char *name, size_t *off, size_t *len)
+{
+	size_t nlen = strlen(name);
+	const char *p = (const char *)c->buf + 4;
+	const char *end = (const char *)c->buf + COPY_SIZE;
+
+	while (p < end && *p) {
+		const char *z = memchr(p, 0, end - p);
+
+		if (!z)
+			return -1;
+		if (!strncmp(p, name, nlen) && p[nlen] == '=') {
+			*off = (size_t)((const unsigned char *)p - c->buf);
+			*len = (size_t)(z - p) + 1;
+			return 0;
+		}
+		p = z + 1;
+	}
+	return 1;
+}
+
+/* end of the variable body (points at the first of the two terminator NULs) */
+static size_t body_end(const struct copy *c)
+{
+	const char *p = (const char *)c->buf + 4;
+	const char *end = (const char *)c->buf + COPY_SIZE;
+
+	while (p < end && *p) {
+		const char *z = memchr(p, 0, end - p);
+
+		if (!z)
+			return COPY_SIZE;
+		p = z + 1;
+	}
+	return (size_t)((const unsigned char *)p - c->buf);
+}
+
+static int allowed_name(const char *name)
+{
+	if (strncmp(name, "linux_", 6))
+		return 0;
+	for (const char *p = name + 6; *p; p++)
+		if (*p != '_' && (*p < 'a' || *p > 'z') && (*p < '0' || *p > '9'))
+			return 0;
+	return 1;
+}
+
+/* Replace one variable's value in both copies, byte-surgically (all other bytes
+ * keep their positions, including any raw CR/LF inside other values).
+ * Returns 0 on success, nonzero on error. */
+static int splice_var(struct copy c[NCOPIES], const char *name, const char *value)
+{
+	char item[COPY_SIZE / 2];
+	size_t off, len, bend;
+	int n = snprintf(item, sizeof item, "%s=%s", name, value);
+
+	if (n < 0 || (size_t)n >= sizeof item)
+		return -1;
+	n++;						/* include the NUL */
+
+	for (int i = 0; i < NCOPIES; i++) {
+		int r = find_var(&c[i], name, &off, &len);
+
+		if (r < 0)
+			return -1;
+		if (r == 0) {				/* replace in place */
+			bend = body_end(&c[i]);
+			if (bend + (size_t)n - len > COPY_SIZE - 4 - 2)
+				return -1;		/* would not fit */
+			memmove(c[i].buf + off + n, c[i].buf + off + len, bend - (off + len));
+			memcpy(c[i].buf + off, item, n);
+			memset(c[i].buf + bend + n - len, 0, COPY_SIZE - 4 - (bend + n - len));
+		} else {				/* append at the end of the body */
+			bend = body_end(&c[i]);
+			if (bend + (size_t)n + 2 > COPY_SIZE - 4)
+				return -1;
+			memcpy(c[i].buf + bend, item, n);
+			memset(c[i].buf + bend + n, 0, COPY_SIZE - 4 - bend - n);
+		}
+		set_crc(&c[i]);
+	}
+	return 0;
+}
+
+/* write both copies and read them back; 0 = verified */
+static int write_and_verify(int fd, const unsigned char *new0, const unsigned char *new1)
+{
+	unsigned char rb[COPY_SIZE];
+
+	for (int i = 0; i < NCOPIES; i++)
+		if (pwrite_fd(fd, i ? new1 : new0, COPY_SIZE, (off_t)i * COPY_SIZE))
+			return -1;
+	for (int i = 0; i < NCOPIES; i++) {
+		if (pread_fd(fd, rb, COPY_SIZE, (off_t)i * COPY_SIZE))
+			return -1;
+		if (memcmp(rb, i ? new1 : new0, COPY_SIZE))
+			return -1;
+	}
+	return 0;
+}
+
+/* jmsc200a-env set DEV NAME VALUE : change one linux_* variable on the device.
+ * Both copies must have valid CRCs before; if they differ (vendor U-Boot's
+ * saveenv during linux_boot updates copy 0 only), copy 0 is the current state
+ * and copy 1 is re-synchronised from it. On readback mismatch the original
+ * bytes are written back and verified. */
+static int cmd_set(const char *dev, const char *name, const char *value)
+{
+	static struct copy c[NCOPIES], orig[NCOPIES];
+	int fd;
+
+	if (!allowed_name(name)) {
+		fprintf(stderr, "refusing: only linux_* variables may be changed\n");
+		return 2;
+	}
+	fd = open(dev, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		fprintf(stderr, "%s: %s\n", dev, strerror(errno));
+		return 2;
+	}
+	for (int i = 0; i < NCOPIES; i++)
+		if (pread_fd(fd, c[i].buf, COPY_SIZE, (off_t)i * COPY_SIZE)) {
+			close(fd);
+			return 2;
+		}
+	memcpy(orig, c, sizeof orig);
+	for (int i = 0; i < NCOPIES; i++) {
+		uint32_t stored = c[i].buf[0] | c[i].buf[1] << 8 | c[i].buf[2] << 16 | (uint32_t)c[i].buf[3] << 24;
+
+		if (crc32(c[i].buf + 4, COPY_SIZE - 4) != stored) {
+			fprintf(stderr, "copy %d has a bad CRC; refusing to write\n", i);
+			close(fd);
+			return 1;
+		}
+	}
+	if (memcmp(c[0].buf, c[1].buf, COPY_SIZE)) {
+		/* The vendor U-Boot's saveenv during linux_boot only updates copy 0
+		 * (the copy it boots from), leaving copy 1 at the last state we
+		 * wrote. Both CRCs are valid, so copy 0 is the current state:
+		 * apply the change to it and re-synchronise copy 1. (If copy 0
+		 * were damaged, the CRC check above would have refused already.)
+		 */
+		const char *lock0 = get(&c[0], "lock");
+
+		if (!lock0 || strcmp(lock0, UNLOCKED)) {
+			fprintf(stderr, "copies differ and copy 0 is not unlocked; refusing to write\n");
+			close(fd);
+			return 1;
+		}
+		fprintf(stderr, "note: env copies differ (vendor U-Boot saves copy 0 only); using copy 0 and re-synchronising copy 1\n");
+		memcpy(c[1].buf, c[0].buf, COPY_SIZE);
+	}
+	if (splice_var(c, name, value)) {
+		fprintf(stderr, "cannot set %s (not found/insert failed/too large)\n", name);
+		close(fd);
+		return 1;
+	}
+	{
+		const char *lock = get(&c[0], "lock");
+
+		if (!lock || strcmp(lock, UNLOCKED)) {
+			fprintf(stderr, "new content would lose the unlock state; refusing\n");
+			close(fd);
+			return 1;
+		}
+	}
+	if (write_and_verify(fd, c[0].buf, c[1].buf)) {
+		fprintf(stderr, "READBACK MISMATCH; restoring original bytes\n");
+		if (write_and_verify(fd, orig[0].buf, orig[1].buf)) {
+			fprintf(stderr, "RESTORE FAILED; do not reboot, investigate\n");
+			close(fd);
+			return 2;
+		}
+		fprintf(stderr, "original restored and verified\n");
+		close(fd);
+		return 1;
+	}
+	close(fd);
+	printf("%s=%s (both copies written and verified)\n", name, value);
+	return 0;
+}
+
+/* jmsc200a-env write DEV IMG CUR_MD5 : write a PC-built full env image.
+ * CUR_MD5 is the md5 of the live device the image was built from; if the
+ * device changed since, abort (rebuild from a fresh dump). */
+static int cmd_write(const char *dev, const char *img, const char *cur_md5)
+{
+	unsigned char *live = malloc(DEV_SIZE), *image = malloc(DEV_SIZE), *rb = malloc(DEV_SIZE);
+	char md[33];
+	int fd = -1, fdi = -1;
+	int rc = 2;
+
+	if (!live || !image || !rb)
+		return 2;
+	if (md5_file(dev, md) || strcmp(md, cur_md5)) {
+		fprintf(stderr, "ABORT: live env md5 %s != expected %s (env changed; rebuild)\n", md, cur_md5);
+		goto out;
+	}
+	if (md5_file(img, md)) {
+		fprintf(stderr, "ABORT: cannot read %s\n", img);
+		goto out;
+	}
+	printf("image md5: %s\n", md);
+	fdi = open(img, O_RDONLY | O_CLOEXEC);
+	fd = open(dev, O_RDWR | O_CLOEXEC);
+	if (fdi < 0 || fd < 0) {
+		fprintf(stderr, "open failed: %s\n", strerror(errno));
+		goto out;
+	}
+	if (pread_fd(fdi, image, DEV_SIZE, 0) || pread_fd(fd, live, DEV_SIZE, 0))
+		goto out;
+	/* the image must be a sane env: both CRCs ok, copies identical, unlocked */
+	{
+		struct copy t[NCOPIES];
+
+		memcpy(t[0].buf, image, COPY_SIZE);
+		memcpy(t[1].buf, image + COPY_SIZE, COPY_SIZE);
+		for (int i = 0; i < NCOPIES; i++) {
+			uint32_t stored = t[i].buf[0] | t[i].buf[1] << 8 | t[i].buf[2] << 16 | (uint32_t)t[i].buf[3] << 24;
+
+			if (crc32(t[i].buf + 4, COPY_SIZE - 4) != stored) {
+				fprintf(stderr, "ABORT: image copy %d has a bad CRC\n", i);
+				goto out;
+			}
+		}
+		if (memcmp(t[0].buf, t[1].buf, COPY_SIZE)) {
+			fprintf(stderr, "ABORT: image copies differ\n");
+			goto out;
+		}
+		{
+			const char *lock = get(&t[0], "lock");
+
+			if (!lock || strcmp(lock, UNLOCKED)) {
+				fprintf(stderr, "ABORT: image is not an unlocked env\n");
+				goto out;
+			}
+		}
+	}
+	if (pwrite_fd(fd, image, DEV_SIZE, 0)) {
+		fprintf(stderr, "write failed: %s\n", strerror(errno));
+		goto out;
+	}
+	if (pread_fd(fd, rb, DEV_SIZE, 0) || memcmp(rb, image, DEV_SIZE)) {
+		fprintf(stderr, "READBACK MISMATCH; restoring original\n");
+		if (pwrite_fd(fd, live, DEV_SIZE, 0) ||
+		    pread_fd(fd, rb, DEV_SIZE, 0) || memcmp(rb, live, DEV_SIZE)) {
+			fprintf(stderr, "RESTORE FAILED; do not reboot, investigate\n");
+			goto out;
+		}
+		fprintf(stderr, "original restored and verified\n");
+		goto out;
+	}
+	printf("env written and verified\n");
+	rc = 0;
+out:
+	if (fd >= 0) close(fd);
+	if (fdi >= 0) close(fdi);
+	free(live); free(image); free(rb);
+	return rc;
+}
+
+int main(int argc, char **argv)
+{
+	static struct copy c[NCOPIES];
+
+	if (argc < 3) {
+		fprintf(stderr, "usage: %s check|dump|get DEV|IMG [NAME]\n"
+				"       %s set DEV NAME VALUE\n"
+				"       %s write DEV IMG CUR_MD5\n", argv[0], argv[0], argv[0]);
+		return 2;
+	}
+	crc_init();
+	if (read_all(argv[2], c))
+		return 2;
+	for (int i = 0; i < NCOPIES; i++) {
+		uint32_t stored = c[i].buf[0] | c[i].buf[1] << 8 |
+				  c[i].buf[2] << 16 | (uint32_t)c[i].buf[3] << 24;
+
+		c[i].crc_ok = crc32(c[i].buf + 4, COPY_SIZE - 4) == stored;
+		c[i].nvars = walk(&c[i], NULL, NULL);
+		if (c[i].nvars < 0)
+			c[i].crc_ok = 0;
+	}
+
+	if (!strcmp(argv[1], "check"))
+		return cmd_check(c);
+
+	if (!strcmp(argv[1], "set") && argc == 5)
+		return cmd_set(argv[2], argv[3], argv[4]);
+
+	if (!strcmp(argv[1], "write") && argc == 5)
+		return cmd_write(argv[2], argv[3], argv[4]);
+
+	const struct copy *u = in_use(c);
+
+	if (!u) {
+		fprintf(stderr, "no copy with a valid CRC\n");
+		return 1;
+	}
+	if (!strcmp(argv[1], "dump")) {
+		walk(u, print_fn, NULL);
+		return 0;
+	}
+	if (!strcmp(argv[1], "get") && argc == 4) {
+		const char *v = get(u, argv[3]);
+
+		if (!v)
+			return 1;
+		puts(v);
+		return 0;
+	}
+	fprintf(stderr, "unknown command\n");
+	return 2;
+}

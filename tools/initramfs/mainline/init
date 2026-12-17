@@ -1,0 +1,204 @@
+#!/bin/busybox sh
+# Mainline-kernel initramfs for the JMSC200A (Amlogic SC2), release version.
+# Based on the development unit's init; differences:
+#  - loads the btrfs module stack from /lib/modules (root filesystem on btrfs)
+#  - mounts the root subvolume @ of /dev/userdata, ext4 as a fallback
+#  - root marker: /etc/jmsc200a-root (/etc/jiolinux-root also accepted)
+#  1. partitions come from blkdevparts= (cmdline): link /dev/<PARTNAME>
+#  2. feed the watchdog, leave breadcrumbs + dmesg in boot_a
+#  3. switch_root into the main system; `jshell=1` skips it
+#  4. fallback: telnet netshell on eth0/end0, then reboot
+# boot_a layout: 0 vendor image | 24M mainline image | 48M mainline dtb | 56M dmesg (1M) | 60M crumbs
+SESSION=900
+B=/bin/busybox
+$B mkdir -p /proc /sys /dev /mnt /newroot /tmp /run /bin /sbin /usr/bin /usr/sbin
+$B mount -t proc proc /proc
+$B mount -t sysfs sysfs /sys
+$B mount -t devtmpfs devtmpfs /dev
+$B mkdir -p /dev/pts
+$B mount -t devpts devpts /dev/pts
+$B mount -t tmpfs tmpfs /tmp
+$B --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+TRIES=$(sed -n 's/.* linux_tries=\([0-9]*\).*/\1/p' /proc/cmdline); TRIES=${TRIES:-?}
+k() { echo "initrd-ml: $*" > /dev/kmsg; }
+crumb() {
+  [ -b /dev/boot_a ] && printf 'INITRD-ML t=%s %s up=%s %80s\n' "$TRIES" "$*" "$(cut -d' ' -f1 /proc/uptime)" " " | \
+    dd of=/dev/boot_a bs=512 seek=122880 conv=fsync 2>/dev/null
+}
+dump_dmesg() {   # 1 MiB at boot_a + 56 MiB, zero-padded, header line first
+  [ -b /dev/boot_a ] || return
+  { echo "DMESG-ML t=$TRIES $(uname -r) up=$(cut -d' ' -f1 /proc/uptime) tag=$1"; dmesg; } | head -c 1048000 > /tmp/dm
+  dd if=/dev/zero bs=1024 count=1024 2>/dev/null | dd of=/dev/boot_a bs=1M seek=56 conv=fsync 2>/dev/null
+  dd if=/tmp/dm of=/dev/boot_a bs=1M seek=56 conv=notrunc,fsync 2>/dev/null
+}
+link_parts() {   # blkdevparts names -> /dev/<name>
+  for u in /sys/class/block/*/uevent; do
+    n=$(sed -n 's/^PARTNAME=//p' "$u"); d=$(sed -n 's/^DEVNAME=//p' "$u")
+    [ -n "$n" ] && [ -n "$d" ] && [ ! -e "/dev/$n" ] && ln -s "/dev/$d" "/dev/$n"
+  done
+}
+
+k "start $(uname -r)"
+n=0; while [ ! -e /dev/boot_a ] && [ $n -lt 120 ]; do link_parts; [ -e /dev/boot_a ] || sleep 0.25; n=$((n+1)); done
+k "partitions: $(ls /dev | grep -E '^(boot_a|env|cache|userdata)$' | tr '\n' ' ')"
+crumb "start parts=$([ -e /dev/userdata ] && echo ok || echo MISSING)"
+
+for w in /dev/watchdog0 /dev/watchdog; do
+  [ -c $w ] && watchdog -t 5 -T 60 $w && k "watchdog fed ($w)" && break
+done
+dump_dmesg early
+
+# ---- btrfs module stack (dependency order, from modules.order) ----
+if [ -f /lib/modules/modules.order ]; then
+  mfail=""
+  for m in $(cat /lib/modules/modules.order); do
+    insmod /lib/modules/$m 2>/tmp/insmod.err || { k "insmod $m FAIL $(cat /tmp/insmod.err)"; mfail="$mfail $m"; }
+  done
+  k "modules done, failed:$mfail"
+  crumb "modules done fails:$mfail"
+fi
+
+# ---- rollback request from the rescue or main system (written on cache) ----
+# jmsc200a-rollback leaves the chosen snapshot name in
+# cache:/debian/var/lib/jmsc200a/rollback-request. The swap of @ can only happen
+# here: btrfs is available and @ is not mounted yet.
+if [ -b /dev/cache ] && mount -t ext4 -o rw,noatime /dev/cache /mnt; then
+  RQ=/mnt/debian/var/lib/jmsc200a/rollback-request
+  if [ -f "$RQ" ]; then
+    RB=$(cat "$RQ")
+    rm -f "$RQ"
+    sync
+    case "$RB" in
+    jmsc200a-*) case "$RB" in *[!A-Za-z0-9._-]*) RB="" ;; esac ;;
+    *) RB="" ;;
+    esac
+    k "rollback request: ${RB:-invalid}"
+    crumb "rollback req ${RB:-invalid}"
+    if [ -n "$RB" ] && [ -x /bin/jmsc200a-subvol ] && [ -b /dev/userdata ]; then
+      if mount -t btrfs -o rw,noatime /dev/userdata /newroot; then
+        if [ -d "/newroot/@snapshots/$RB" ] && [ -d /newroot/@ ]; then
+          BASE="/newroot/@-failed-$(date +%Y%m%d-%H%M%S)"
+          FAILED="$BASE"; N=0
+          while [ -e "$FAILED" ]; do N=$((N+1)); FAILED="$BASE-$N"; done
+          if mv /newroot/@ "$FAILED" && /bin/jmsc200a-subvol snapshot "/newroot/@snapshots/$RB" /newroot/@; then
+            k "rollback done: $RB (previous @ kept as ${FAILED##*/})"
+            crumb "rollback done $RB"
+            sync
+          else
+            k "rollback failed; restoring the previous @"
+            [ -d /newroot/@ ] || mv "$FAILED" /newroot/@ 2>/dev/null
+            crumb "rollback FAILED $RB"
+          fi
+        else
+          k "rollback target missing: $RB"
+        fi
+        umount /newroot
+      else
+        k "rollback: cannot mount userdata"
+      fi
+    fi
+  fi
+  umount /mnt
+fi
+
+CMDL=" $(cat /proc/cmdline) "
+case "$CMDL" in *" jshell=1 "*) NODEB=1 ;; esac
+ROOTOK=""
+if [ -z "$NODEB" ] && [ -b /dev/userdata ]; then
+  if mount -t btrfs -o rw,noatime,subvol=@ /dev/userdata /newroot; then
+    ROOTOK=btrfs
+  elif mount -t btrfs -o rw,noatime /dev/userdata /newroot; then
+    # btrfs without the @ subvolume: a fresh installation. Create the release
+    # layout and unpack the main system from the stage-2 payload on cache.
+    # (mkfs.btrfs ran in the rescue system; the vendor kernel has no btrfs, so
+    # everything else happens here, on the mainline kernel.)
+    if [ -x /bin/jmsc200a-subvol ] && [ -b /dev/cache ] && mount -t ext4 -o ro /dev/cache /mnt; then
+      P=/mnt/debian/var/lib/jmsc200a/payload
+      if [ -f "$P/main-rootfs.tar.gz" ] && [ ! -d /newroot/@ ]; then
+        k "fresh btrfs: creating the release layout"
+        crumb "fresh install begin"
+        if /bin/jmsc200a-subvol /newroot/@ && /bin/jmsc200a-subvol /newroot/@home && \
+           /bin/jmsc200a-subvol /newroot/@snapshots; then
+          k "unpacking the main system (a few minutes)"
+          tar -C /newroot/@ -xzf "$P/main-rootfs.tar.gz" && k "rootfs unpacked"
+          date -u > /newroot/@/etc/jmsc200a-root
+          mkdir -p /newroot/@/home /newroot/@/.snapshots /newroot/@/lib/modules
+          for MT in "$P"/modules-*.tar.gz; do
+            tar -C /newroot/@/lib/modules -xzf "$MT" && k "modules installed"
+          done
+          mkdir -p /newroot/@/lib/firmware/rtw88 /newroot/@/lib/firmware/rtl_bt
+          [ -f "$P/rtw8822e_fw.bin" ] && cp "$P/rtw8822e_fw.bin" /newroot/@/lib/firmware/rtw88/rtw8822e_fw.bin
+          [ -f "$P/rtl8822es_fw.bin" ] && cp "$P/rtl8822es_fw.bin" /newroot/@/lib/firmware/rtl_bt/rtl8822es_fw.bin
+          [ -f "$P/rtl8822es_config.bin" ] && cp "$P/rtl8822es_config.bin" /newroot/@/lib/firmware/rtl_bt/rtl8822es_config.bin
+          sync
+          crumb "fresh install done"
+          umount /mnt
+          umount /newroot
+          if mount -t btrfs -o rw,noatime,subvol=@ /dev/userdata /newroot; then
+            ROOTOK=btrfs
+          fi
+        else
+          k "subvolume creation failed"
+          umount /mnt 2>/dev/null
+          umount /newroot 2>/dev/null
+        fi
+      else
+        [ -d /newroot/@ ] || k "no payload on cache for a fresh install"
+        umount /mnt 2>/dev/null
+        umount /newroot 2>/dev/null
+      fi
+    else
+      k "btrfs toplevel mounted but no installer path (cache or tool missing)"
+      umount /newroot 2>/dev/null
+    fi
+  fi
+  if [ -z "$ROOTOK" ] && mount -t ext4 -o rw,noatime /dev/userdata /newroot; then
+    ROOTOK=ext4
+    k "note: root is ext4, not the release btrfs layout"
+  fi
+  [ -z "$ROOTOK" ] && k "cannot mount /dev/userdata (btrfs or ext4)"
+  if [ -n "$ROOTOK" ]; then
+    if [ -x /newroot/sbin/init ] && { [ -e /newroot/etc/jmsc200a-root ] || [ -e /newroot/etc/jiolinux-root ]; }; then
+      k "switching to the main system on userdata ($ROOTOK)"
+      crumb "switch_root main $ROOTOK"
+      dump_dmesg switch
+      # SIGKILL, not SIGTERM: busybox watchdog disarms the timer (magic close) on SIGTERM. Killed
+      # hard, the hw timer keeps running (60 s) until systemd's RuntimeWatchdogSec takes it over,
+      # so a hang between here and systemd resets the box and the boot ladder moves on.
+      killall -9 watchdog 2>/dev/null
+      mount --move /dev /newroot/dev
+      mount --move /sys /newroot/sys
+      mount --move /proc /newroot/proc
+      exec switch_root /newroot /sbin/init
+    fi
+    k "userdata mounted ($ROOTOK) but is not a jmsc200a root"
+    umount /newroot
+  fi
+fi
+
+# ---- fallback: netshell ----
+crumb "fallback netshell"
+IF=""
+for i in eth0 end0; do [ -d /sys/class/net/$i ] && IF=$i; done   # vendor: eth0, mainline: end0
+n=0; while [ -z "$IF" ] && [ $n -lt 40 ]; do
+  for i in eth0 end0; do [ -d /sys/class/net/$i ] && IF=$i; done
+  [ -n "$IF" ] || sleep 0.25; n=$((n+1))
+done
+k "netshell on ${IF:-none}"
+ip link set lo up
+ip addr add 127.0.0.1/8 dev lo
+if [ -n "$IF" ]; then
+  ip link set $IF up
+  ip addr add 169.254.10.2/16 dev $IF 2>/dev/null
+  ip addr add 192.168.137.2/24 dev $IF 2>/dev/null
+  ip addr add 192.168.10.2/24 dev $IF 2>/dev/null
+fi
+telnetd -l /bin/sh -p 23 && k "fallback telnetd on :23"
+sleep 20; dump_dmesg netshell
+t=0
+while [ $t -lt $SESSION ] && [ ! -e /tmp/end ]; do sleep 5; t=$((t+5)); done
+k "session over, rebooting"
+sync
+echo b > /proc/sysrq-trigger

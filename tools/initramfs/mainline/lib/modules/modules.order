@@ -1,0 +1,5 @@
+xor.ko
+libblake2b.ko
+raid6_pq.ko
+zstd_compress.ko
+btrfs.ko

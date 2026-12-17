@@ -1,0 +1,3 @@
+init 755
+bin/busybox 755
+bin/jmsc200a-subvol 755
