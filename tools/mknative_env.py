@@ -8,8 +8,10 @@ bootcmd = run linux_boot; run storeboot
 linux_boot (every cold boot):
   linux_off=1            -> skip (Android)
   linux_tries 4          -> skip (Android; stays until reset)
-  linux_tries 3          -> rescue system on cache (jroot=cache), tries=4
-  linux_tries unset/0/1/2  -> main system on userdata, tries+1
+  linux_tries 3          -> rescue system on cache (jroot=cache), fallback kernel, tries=4
+  linux_tries 2          -> main system, fallback kernel (boot_a+0), tries=3
+  linux_tries unset/0/1  -> main system, current kernel (boot_a+24M), tries+1
+  linux_next=rescue      -> one-shot: rescue system on this boot
 The main system resets linux_tries=0 after a successful boot (jmsc200a-boot-ok
 service, via `jmsc200a-env set`). If anything in linux_boot fails or bootm
 returns, `run storeboot` boots Android as before.
@@ -38,23 +40,19 @@ assert 0x3080000 + READ_SIZE < 0x5000000
 LINUX_BOOT = (
     'if test "${linux_off}" = "1"; then echo linux_boot: off; else '
     'if test "${linux_tries}" = "4"; then echo linux_boot: failed 3x plus rescue, booting Android; else '
-    'if test "${linux_tries}" = "3"; then setenv linux_tries 4; setenv linux_root jroot=cache; setenv linux_k vendor; '
-    'else if test "${linux_tries}" = "2"; then setenv linux_tries 3; setenv linux_root; setenv linux_k vendor; '
-    'else if test "${linux_tries}" = "1"; then setenv linux_tries 2; setenv linux_root; setenv linux_k ${linux_default}; '
-    'else setenv linux_tries 1; setenv linux_root; setenv linux_k ${linux_default}; fi; fi; fi; '
-    'if test "${linux_next}" = "vendor"; then setenv linux_k vendor; setenv linux_next; fi; '
-    'if test "${linux_next}" = "mainline"; then setenv linux_k mainline; setenv linux_next; fi; '
+    'if test "${linux_tries}" = "3"; then setenv linux_tries 4; setenv linux_root jroot=cache; setenv linux_img 0x0; '
+    'else if test "${linux_tries}" = "2"; then setenv linux_tries 3; setenv linux_root; setenv linux_img 0x0; '
+    'else if test "${linux_tries}" = "1"; then setenv linux_tries 2; setenv linux_root; setenv linux_img 0x1800000; '
+    'else setenv linux_tries 1; setenv linux_root; setenv linux_img 0x1800000; fi; fi; fi; '
+    'if test "${linux_next}" = "rescue"; then setenv linux_root jroot=cache; setenv linux_img 0x0; setenv linux_next; fi; '
     'if fdt addr ${dtb_mem_addr}; then else run common_dtb_load; fi; '
     'if test "${outputmode}" = "576cvbs"; then setenv outputmode 1080p60hz; setenv hdmimode 1080p60hz; setenv vout_init enable; fi; '
-    'run storeargs; '
-    'if test "${linux_k}" = "mainline"; then saveenv; run mainline_boot; fi; '
-    f'if store read ${{loadaddr_kernel}} boot_a 0 {READ_SIZE:#x}; then '
-    'setenv bootargs ${bootargs} video=TV-1:d ${linux_root} linux_tries=${linux_tries}; saveenv; '
-    'bootm ${loadaddr_kernel}; fi; '
+    'run storeargs; saveenv; run mainline_boot; '
     'echo linux_boot: returned, booting Android; fi; fi;'
 )
 
-ML_IMG_OFF = 0x1800000
+# boot_a: 0 = fallback mainline image (release kernel; rescue system and third
+# main-system attempt), 24 MiB = current mainline image, 48 MiB = device tree.
 ML_DTB_OFF = 0x3000000
 ML_ARGS = ("console=ttyS0,921600n8 rw panic=10 loglevel=7 clk_ignore_unused pd_ignore_unused "
            "coherent_pool=2M softlockup_panic=1 hardlockup_panic=1 "
@@ -62,9 +60,9 @@ ML_ARGS = ("console=ttyS0,921600n8 rw panic=10 loglevel=7 clk_ignore_unused pd_i
            "jkernel=mainline")
 MAINLINE_BOOT = (
     f'if store read ${{dtb_mem_addr}} boot_a {ML_DTB_OFF:#x} 0x40000; then '
-    f'if store read ${{loadaddr_kernel}} boot_a {ML_IMG_OFF:#x} {READ_SIZE:#x}; then '
+    f'if store read ${{loadaddr_kernel}} boot_a ${{linux_img}} {READ_SIZE:#x}; then '
     'fdt addr ${dtb_mem_addr}; '
-    'setenv bootargs ${ml_args} ${ml_parts} mac=${mac} linux_tries=${linux_tries}; '
+    'setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} linux_tries=${linux_tries}; '
     'bootm ${loadaddr_kernel}; fi; fi; '
     'echo mainline_boot: returned, reloading vendor dtb; run common_dtb_load; run storeargs;'
 )
@@ -96,8 +94,6 @@ def main():
         put("linux_boot", LINUX_BOOT)
         put("mainline_boot", MAINLINE_BOOT)
         put("ml_args", ML_ARGS)
-        default = "vendor" if "--default-vendor" in sys.argv else "mainline"
-        put("linux_default", default)
         if "--ml-parts" in sys.argv:
             parts = open(sys.argv[sys.argv.index("--ml-parts") + 1]).read().strip()
             assert re.match(r"blkdevparts=mmcblk[0-9]:", parts) and len(parts) < 1024, "bad ml_parts"

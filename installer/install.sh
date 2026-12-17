@@ -1,0 +1,334 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# JMSC200A Linux installer for Linux (and macOS) PCs.
+#   ./install.sh [install|check|restore|diagnose] [-s SERIAL] [--root-jar PATH]
+# Needs: adb, sha256sum (or shasum), ssh/scp for restoring from Linux.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "$HERE" || exit 1
+VERSION=$(head -n 1 VERSION 2>/dev/null || echo dev)
+D=/data/local/tmp/jmsc200a
+LOG="$HERE/install-log-$(date +%Y%m%d-%H%M%S).txt"
+SERIAL=""; ROOTJAR=""; ACTION=""; ROOTMODE=""; BACKUPDIR=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-s) SERIAL=$2; shift ;;
+	--root-jar) ROOTJAR=$2; shift ;;
+	install|check|restore|diagnose) ACTION=$1 ;;
+	*) echo "usage: $0 [install|check|restore|diagnose] [-s SERIAL] [--root-jar PATH]"; exit 2 ;;
+	esac
+	shift
+done
+
+say() { echo "$*" | tee -a "$LOG"; }
+head_() { say ""; say "=== $*"; }
+ok() { say "  OK  $*"; }
+warn() { say "  !   $*"; }
+die() { say ""; say "STOPPED: $*"; say "The log is in $LOG"; exit 1; }
+ask() { printf '%s ' "$1" >&2; read -r REPLY; echo "$1 -> $REPLY" >> "$LOG"; }
+yesno() { while :; do ask "$1 [y/n]"; case "$REPLY" in y|Y|yes) return 0 ;; n|N|no) return 1 ;; esac; done; }
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+adb_() { if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@"; else adb "$@"; fi; }
+
+warning() {
+	cat <<'EOF' | tee -a "$LOG"
+
+  +-----------------------------------------------------------------------+
+  |  FLASH AT YOUR OWN RISK                                               |
+  |  This changes the software on the box's internal storage. A mistake,  |
+  |  a power cut or an unknown bug can leave the box unable to start,     |
+  |  possibly for good. The author is NOT responsible for any damage,     |
+  |  bricked device or lost data. There is NO warranty (LICENSE, 11-12).  |
+  |  Use only a box you own and can afford to lose (not a rented one).    |
+  |  Tested on the author's own JMSC200A units only.                      |
+  |  Installing ERASES Android's user data (apps, logins, files).         |
+  +-----------------------------------------------------------------------+
+EOF
+}
+
+test_release() {
+	head_ "Checking the downloaded files"
+	[ -f SHA256SUMS ] || die "SHA256SUMS missing: unpack the whole zip"
+	if sha -c SHA256SUMS > /tmp/jmsc200a-sums.$$ 2>&1; then
+		ok "all $(wc -l < SHA256SUMS | tr -d ' ') files are intact (version $VERSION)"
+	else
+		grep -v ': OK$' /tmp/jmsc200a-sums.$$ | tee -a "$LOG"
+		die "the release files are damaged: download the zip again"
+	fi
+	rm -f /tmp/jmsc200a-sums.$$
+}
+
+need_adb() {
+	command -v adb >/dev/null || die "adb is missing (Debian/Ubuntu: sudo apt install adb; or Google's platform-tools)"
+}
+
+select_box() {
+	head_ "Connecting to the box"
+	say "  On the box: Developer options > USB debugging ON, then connect the USB cable"
+	say "  (or type the box's IP address to use network debugging)."
+	while :; do
+		devs=$(adb devices | sed 1d | awk 'NF>=2 {print $1" "$2}')
+		[ -n "$SERIAL" ] && devs=$(echo "$devs" | awk -v s="$SERIAL" '$1==s')
+		echo "$devs" | grep -q ' unauthorized' && warn "allow USB debugging on the TV ('Always allow')"
+		ready=$(echo "$devs" | awk '$2=="device" {print $1}')
+		n=$(echo "$ready" | grep -c .)
+		if [ "$n" = 1 ]; then SERIAL=$ready; break; fi
+		if [ "$n" -gt 1 ]; then
+			echo "$ready" | nl -w4 -s') ' | tee -a "$LOG"
+			ask "  Which one is the JMSC200A (number)?"
+			SERIAL=$(echo "$ready" | sed -n "${REPLY}p"); [ -n "$SERIAL" ] && break
+			continue
+		fi
+		ask "  No box found. Enter = look again, an IP address, or q:"
+		case "$REPLY" in
+		q) exit 1 ;;
+		*.*.*.*) case "$REPLY" in *:*) adb connect "$REPLY" ;; *) adb connect "$REPLY:5555" ;; esac >/dev/null ;;
+		esac
+	done
+	m=$(adb_ shell getprop ro.product.model | tr -d '\r')
+	ok "connected: $SERIAL ($m)"
+	[ "$m" = JMSC200A ] || die "this device is '$m', not a JMSC200A"
+}
+
+find_root() {
+	head_ "Root access"
+	if [ "$(adb_ shell id -u | tr -d '\r')" = 0 ]; then ROOTMODE=direct; ok "adb runs as root"; return; fi
+	if [ "$(adb_ shell "su -c 'id -u' 2>/dev/null" | tr -d '\r')" = 0 ]; then ROOTMODE=su; ok "root through su"; return; fi
+	if [ -n "$ROOTJAR" ]; then
+		adb_ push "$ROOTJAR" /data/local/tmp/jmsc200a-root.jar >/dev/null
+		if [ "$(adb_ shell "CLASSPATH=/data/local/tmp/jmsc200a-root.jar /system/bin/app_process / RootShell2 -c 'id -u'" | tr -d '\r')" = 0 ]; then
+			ROOTMODE=jar; ok "root through $ROOTJAR"; return
+		fi
+	fi
+	die "no root access. The box must already be unlocked and rooted (adb as root, or su)."
+}
+
+# root SCRIPT [quiet] -> output in $HERE/.last-run, streamed unless quiet
+root() {
+	t=$(mktemp); printf '%s\n' "$1" > "$t"
+	adb_ shell "mkdir -p $D" >/dev/null; adb_ push "$t" "$D/_run.sh" >/dev/null; rm -f "$t"
+	case $ROOTMODE in
+	direct) c="sh $D/_run.sh" ;;
+	su) c="su -c 'sh $D/_run.sh'" ;;
+	jar) c="CLASSPATH=/data/local/tmp/jmsc200a-root.jar /system/bin/app_process / RootShell2 -c 'sh $D/_run.sh'" ;;
+	esac
+	if [ "${2:-}" = quiet ]; then
+		adb_ shell "$c" 2>&1 | tr -d '\r' > "$HERE/.last-run"
+	else
+		adb_ shell "$c" 2>&1 | tr -d '\r' | tee "$HERE/.last-run" | sed 's/^/  | /' | tee -a "$LOG"
+	fi
+}
+
+step_check() {
+	head_ "Checking the box (read-only)"
+	adb_ shell "mkdir -p $D" >/dev/null
+	adb_ push box/jmsc200a-env "$D/jmsc200a-env" >/dev/null
+	adb_ push box/check.sh "$D/check.sh" >/dev/null
+	root "chmod 755 $D/jmsc200a-env; sh $D/check.sh $D"
+	grep -q '^RESULT: PASS' .last-run || die "the box did not pass the check (see the FAIL lines)"
+	ok "the box passed the check"
+}
+
+test_backup() { # DIR
+	[ -f "$1/SHA256SUMS" ] || return 1
+	for f in env.img boot_a.img misc.img cache.img; do [ -f "$1/$f" ] || return 1; done
+	[ "$(wc -l < "$1/SHA256SUMS")" -ge 20 ] || return 1
+	( cd "$1" && sha -c SHA256SUMS >/dev/null 2>&1 )
+}
+
+step_backup() {
+	head_ "Backup of the box to this PC"
+	sn=$(adb_ shell getprop ro.serialno | tr -d '\r' | tr -c 'A-Za-z0-9_\n-' _)
+	mkdir -p backups
+	for p in $(ls -d backups/backup-"$sn"-* 2>/dev/null | sort -r); do
+		say "  Checking the earlier backup $p ..."
+		if test_backup "$p" && yesno "  It is complete and intact. Use it (no new backup)?"; then BACKUPDIR=$HERE/$p; return; fi
+	done
+	free=$(df -Pk . | awk 'NR==2 {print $4}')
+	[ "$free" -ge 6291456 ] || die "not enough free space here (need 6 GB)"
+	dir=backups/backup-$sn-$(date +%Y%m%d-%H%M)
+	say "  Copying every partition except Android's user data (about 4 GB, 5-15 minutes)."
+	adb_ push box/backup.sh "$D/backup.sh" >/dev/null
+	root "sh $D/backup.sh $D"
+	grep -q '^BACKUP OK' .last-run || die "backup on the box failed"
+	mkdir -p "$dir"
+	adb_ pull "$D/backup/." "$dir" | tail -1
+	say "  Checking every file of the backup on the PC..."
+	test_backup "$dir" || die "the backup on the PC is not complete; run the installer again"
+	ok "backup complete and verified: $dir"
+	root "rm -rf $D/backup" quiet
+	say "  KEEP THIS FOLDER (and a copy elsewhere): it is your way back to stock Android."
+	BACKUPDIR=$HERE/$dir
+}
+
+RESERVED=" root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc _apt nobody systemd-network systemd-timesync systemd-resolve messagebus avahi sshd polkitd tss admin user test jmsc200a "
+step_account() {
+	head_ "Your Linux account"
+	while :; do
+		ask "  User name (lowercase letters, digits, - or _; starts with a letter):"
+		USERNAME=$REPLY
+		echo "$USERNAME" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$' || { warn "not a valid user name"; continue; }
+		case "$RESERVED" in *" $USERNAME "*) warn "reserved, choose another"; continue ;; esac
+		break
+	done
+	while :; do
+		printf '  Password (at least 8 characters): '; stty -echo; read -r P1; stty echo; echo
+		printf '  Password again: '; stty -echo; read -r P2; stty echo; echo
+		[ "$P1" = "$P2" ] || { warn "the passwords differ"; continue; }
+		[ ${#P1} -ge 8 ] || { warn "too short"; continue; }
+		break
+	done
+	PUBKEY=""
+	if command -v ssh-keygen >/dev/null && yesno "  Also log in from this PC with an SSH key?"; then
+		k=$HOME/.ssh/id_ed25519
+		[ -f "$k.pub" ] || { mkdir -p "$HOME/.ssh"; ssh-keygen -q -t ed25519 -N '' -f "$k"; }
+		PUBKEY=$(head -n 1 "$k.pub")
+	fi
+	ok "account: $USERNAME"
+}
+
+confirm_risk() {
+	warning
+	say "  Next: boot_a (unused Android slot), cache and the boot settings are written,"
+	say "  then the box restarts and erases Android's user data to install Linux."
+	say "  Keep the box powered during the whole installation (up to 30 minutes)."
+	ask "  Type I ACCEPT THE RISK to install, anything else to stop:"
+	[ "$REPLY" = "I ACCEPT THE RISK" ] || { say "  Stopped. Nothing was written to the box."; exit 0; }
+}
+
+step_stage1() {
+	head_ "Copying Linux to the box"
+	root "df -k /data | awk 'NR==2 {print \$4}'" quiet
+	free=$(tail -n 1 .last-run)
+	[ "${free:-0}" -ge 2200000 ] 2>/dev/null || die "not enough free space in Android's /data (2.2 GB)"
+	for f in box/jmsc200a-env box/jmsc200a-fw box/stage1.sh box/STAGE1.SHA256SUMS images/boot-ml.img images/fire.dtb images/rescue.img; do
+		say "  ${f#*/}"; adb_ push "$f" "$D/${f#*/}" >/dev/null || die "copying $f failed"
+	done
+	t=$(mktemp -d)
+	printf 'USER=%s\n' "$USERNAME" > "$t/install-user"
+	printf '%s' "$P1" > "$t/install-password"; P1=""; P2=""
+	[ -n "$PUBKEY" ] && printf '%s\n' "$PUBKEY" > "$t/user-authorized_keys" || : > "$t/user-authorized_keys"
+	basename "$BACKUPDIR" > "$t/backup-verified"
+	for f in install-user install-password user-authorized_keys backup-verified; do
+		adb_ push "$t/$f" "$D/$f" >/dev/null || { rm -rf "$t"; die "copying $f failed"; }
+	done
+	rm -rf "$t"
+	head_ "Installing, stage 1 (from Android)"
+	root "chmod 755 $D/jmsc200a-env $D/jmsc200a-fw; sh $D/stage1.sh"
+	if ! grep -q '^STAGE1 RESULT: OK' .last-run; then
+		root "rm -f $D/install-password" quiet
+		die "stage 1 stopped (see the ABORT line). The box was not restarted."
+	fi
+	ok "stage 1 complete; the box is restarting"
+}
+
+port22() { # host -> 0 if TCP 22 answers
+	if command -v nc >/dev/null; then nc -z -w 2 "$1" 22 2>/dev/null
+	else timeout 3 sh -c "exec 3<>/dev/tcp/$1/22" 2>/dev/null; fi
+}
+
+wait_linux() {
+	head_ "Waiting for Linux"
+	say "  The box restarts into the rescue system, prepares the Linux file system, restarts"
+	say "  and unpacks Debian: 5-20 minutes. The box must be on Ethernet to be found."
+	say "  Do NOT unplug the box. The TV login screen shows the IP address when it is done."
+	start=$(date +%s); state=""
+	while [ $(( $(date +%s) - start )) -lt 1800 ]; do
+		el=$(( $(date +%s) - start ))
+		if port22 jmsc200a.local; then LINUXHOST=jmsc200a.local; say "  [${el}s] Linux is up"; return 0; fi
+		if port22 jmsc200a-rescue.local && [ "$state" != rescue ]; then state=rescue; say "  [${el}s] rescue system is running (stage 2)"; fi
+		if [ $el -gt 120 ] && adb devices | grep -q "^${SERIAL}[[:space:]]*device"; then
+			warn "Android has started instead of Linux: the installation did not finish."
+			step_diagnose; die "see the diagnostics file and docs/RECOVERY.md"
+		fi
+		sleep 5
+	done
+	return 1
+}
+
+step_install() {
+	test_release; need_adb; select_box; find_root; step_check; step_backup; step_account; confirm_risk; step_stage1
+	LINUXHOST=""
+	if wait_linux; then
+		head_ "Result"
+		say "  INSTALLATION COMPLETE"
+		say "  Log in with:  ssh $USERNAME@$LINUXHOST   (Wi-Fi: sudo nmtui)"
+	else
+		warn "Linux did not answer on the network within 30 minutes."
+		say "  If the TV shows a login screen, it worked: log in there and run 'ip addr'."
+		say "  Otherwise see docs/RECOVERY.md."
+	fi
+	say "  Your backup: $BACKUPDIR"
+}
+
+step_diagnose() {
+	head_ "Diagnostics from the box (read-only)"
+	f=$HERE/diagnostics-$(date +%Y%m%d-%H%M%S).txt
+	root "B=/dev/block/by-name/boot_a; E=$D/jmsc200a-env
+echo '== boot settings'; [ -x \$E ] && \$E check /dev/block/by-name/env | grep -v '^bootcmd'
+[ -x \$E ] && for v in linux_tries linux_off linux_next; do echo \"\$v=\$(\$E get /dev/block/by-name/env \$v 2>/dev/null)\"; done
+echo '== breadcrumbs'; dd if=\$B bs=512 skip=122880 count=8 2>/dev/null | tr -d '\\000' | strings | head -20
+echo '== last Linux log'; dd if=\$B bs=1M skip=56 count=1 2>/dev/null | tr -d '\\000' | head -c 200000" quiet
+	cp .last-run "$f"; ok "saved: $f"
+	grep -E 'STAGE2|ABORT|FAIL|INITRD-ML|linux_tries' "$f" | head -15
+}
+
+pick_backup() {
+	ls -d backups/backup-* 2>/dev/null | sort -r | nl -w4 -s') '
+	ask "  Number of the backup, or the path of a backup folder:"
+	case "$REPLY" in
+	*[!0-9]*) BACKUPDIR=$REPLY ;;
+	*) BACKUPDIR=$HERE/$(ls -d backups/backup-* 2>/dev/null | sort -r | sed -n "${REPLY}p") ;;
+	esac
+}
+
+step_restore() {
+	head_ "Return to stock Android"
+	say "  Writes back the original boot settings and boot_a from your backup and makes"
+	say "  Android do a factory reset on the next start: Linux and its files are erased."
+	pick_backup
+	test_backup "$BACKUPDIR" || die "the backup is incomplete or damaged"
+	ok "backup verified: $BACKUPDIR"
+	t=$(mktemp -d)
+	cp "$BACKUPDIR/env.img" "$BACKUPDIR/boot_a.img" "$BACKUPDIR/misc.img" "$t/"
+	grep -E ' (env|boot_a|misc)\.img$' "$BACKUPDIR/SHA256SUMS" > "$t/SHA256SUMS"
+	cp box/restore-stock.sh "$t/"
+	say "  Where is the box now?  1) in Linux   2) in Android (adb works)"
+	ask "  1 or 2:"; w=$REPLY
+	warning
+	ask "  Type I ACCEPT THE RISK to restore, anything else to stop:"
+	[ "$REPLY" = "I ACCEPT THE RISK" ] || { rm -rf "$t"; say "  Stopped."; exit 0; }
+	if [ "$w" = 1 ]; then
+		ask "  Box address [jmsc200a.local]:"; h=${REPLY:-jmsc200a.local}
+		ask "  Your Linux user name:"; u=$REPLY
+		ssh "$u@$h" "rm -rf /tmp/jmsc200a-restore && mkdir -p /tmp/jmsc200a-restore" || die "ssh failed"
+		scp -q "$t/env.img" "$t/boot_a.img" "$t/misc.img" "$t/SHA256SUMS" "$u@$h:/tmp/jmsc200a-restore/" || die "copy failed"
+		ssh -t "$u@$h" "sudo /usr/local/sbin/jmsc200a-restore-stock /tmp/jmsc200a-restore --factory-reset" || die "restore failed; nothing was rebooted"
+		ssh -t "$u@$h" "sudo systemctl reboot" 2>/dev/null
+	else
+		need_adb; select_box; find_root
+		adb_ shell "mkdir -p $D/restore" >/dev/null
+		for f in env.img boot_a.img misc.img SHA256SUMS restore-stock.sh; do
+			adb_ push "$t/$f" "$D/restore/$f" >/dev/null || die "copying $f failed"
+		done
+		root "sh $D/restore/restore-stock.sh $D/restore --factory-reset && echo RESTORE-OK && sync && sleep 2 && reboot"
+		grep -q '^RESTORE-OK' .last-run || die "restore failed; nothing was rebooted"
+	fi
+	rm -rf "$t"
+	ok "restored: the box restarts, Android recovery wipes the Linux data, then Android starts."
+}
+
+say "JMSC200A Linux installer, version $VERSION (log: $LOG)"
+if [ -z "$ACTION" ]; then
+	warning
+	say "  1) Install Linux   2) Only check the box   3) Return to stock Android   4) Diagnostics   q) Quit"
+	ask "Choose:"
+	case "$REPLY" in 1) ACTION=install ;; 2) ACTION=check ;; 3) ACTION=restore ;; 4) ACTION=diagnose ;; *) exit 0 ;; esac
+fi
+case "$ACTION" in
+install) step_install ;;
+check) test_release; need_adb; select_box; find_root; step_check ;;
+restore) step_restore ;;
+diagnose) need_adb; select_box; find_root; adb_ push box/jmsc200a-env "$D/jmsc200a-env" >/dev/null
+	root "chmod 755 $D/jmsc200a-env" quiet; step_diagnose ;;
+esac

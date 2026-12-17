@@ -1,56 +1,99 @@
 #!/system/bin/sh
-# Stage 1 of the installation, from Android as root, in ONE command (so nothing can
-# change between the env write and the reboot):
-#   1. verify artifact checksums
-#   2. boot_a: vendor image @0, mainline kernel @24M, dtb @48M (readback-verified)
-#   3. cache: unmount, write the rescue image (readback-verified)
-#   4. env: write the boot chain via jmsc200a-env (md5 precheck, CRC, readback,
-#      restore on mismatch)
-#   5. final check, then reboot into the rescue system (linux_tries=3)
-# Nothing outside boot_a, cache and env is ever written.
+# SPDX-License-Identifier: GPL-2.0-only
+# Stage 1 of the installation, run as root in Android by the PC installer, in
+# ONE command (so nothing can change between the env write and the reboot):
+#   1. re-check the box (model, unlocked, slot _b) and the backup marker
+#   2. verify the release files and the per-install files (user, password)
+#   3. take the Wi-Fi/Bluetooth firmware from THIS box's own Android
+#   4. boot_a: mainline image @0 (fallback/rescue) and @24M, dtb @48M (readback-verified)
+#   5. cache: write the rescue system (readback-verified), then store the
+#      unit's firmware, the user setup and the first-boot marker in it
+#   6. env: add the Linux boot chain to the box's own live env (jmsc200a-env
+#      native) and write both copies with md5 precheck + readback verification
+#   7. reboot into the rescue system (linux_tries=3), which finishes on its own
+# Nothing outside boot_a, cache and env is written here. userdata (Android's
+# user data) is erased later, by the rescue system.
 D=/data/local/tmp/jmsc200a
 BN=/dev/block/by-name
 E=$D/jmsc200a-env
-cd $D || { echo "ABORT: no $D"; exit 1; }
+cd $D || { echo "STAGE1 ABORT: no $D"; exit 1; }
 
-fail() { echo "STAGE1 ABORT: $*"; exit 1; }
+fail() { echo "STAGE1 ABORT: $*"; echo "STAGE1 RESULT: FAILED"; exit 1; }
 step() { echo "== $*"; }
 
-step "artifact checksums"
-sha256sum -c STAGE1.SHA256SUMS >/dev/null 2>&1 || { sha256sum -c STAGE1.SHA256SUMS 2>&1 | grep -v ': OK'; fail "artifact checksums"; }
-echo "   all artifacts OK"
+step "box"
+[ "$(id -u)" = 0 ] || fail "not running as root"
+[ "$(getprop ro.product.model)" = JMSC200A ] || fail "not a JMSC200A"
+[ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail "bootloader not unlocked"
+[ "$(getprop ro.boot.slot_suffix)" = _b ] || fail "active slot is not _b (boot_a must be the unused slot)"
+for p in boot_a cache env userdata; do [ -b "$BN/$p" ] || fail "partition $p missing"; done
+[ "$(blockdev --getsize64 $BN/boot_a)" = 67108864 ] || fail "boot_a is not 64 MiB"
+[ "$(blockdev --getsize64 $BN/cache)" = 1610612736 ] || fail "cache is not 1536 MiB"
+[ -f backup-verified ] || fail "no verified backup on the PC (run the installer's backup step)"
+echo "   JMSC200A, unlocked, slot _b, backup verified on the PC ($(cat backup-verified))"
 
-step "boot_a: vendor image @0"
-dd if=$BN/boot_a bs=8 count=1 2>/dev/null | grep -q 'ANDROID!' || fail "boot_a header (before) not ANDROID!"
-VSZ=$(stat -c %s boot-vendor.img)
-dd if=boot-vendor.img of=$BN/boot_a bs=1M conv=notrunc 2>/dev/null || fail "write vendor image"
+step "release files"
+sha256sum -c STAGE1.SHA256SUMS >/dev/null 2>&1 ||
+	{ sha256sum -c STAGE1.SHA256SUMS 2>&1 | grep -v ': OK'; fail "release files damaged (copy again)"; }
+echo "   all release files OK"
+
+step "your user account"
+[ -f install-user ] || fail "missing install-user"
+grep -q '^USER=[a-z][a-z0-9_-]*$' install-user || fail "invalid install-user"
+[ -f install-password ] || fail "missing install-password"
+PSZ=$(stat -c %s install-password)
+[ "$PSZ" -ge 1 ] && [ "$PSZ" -le 256 ] || fail "invalid install-password"
+[ -f user-authorized_keys ] || : > user-authorized_keys
+echo "   user: $(sed -n 's/^USER=//p' install-user)"
+[ -s user-authorized_keys ] && echo "   SSH key: yes" || echo "   SSH key: none (password login)"
+
+step "Wi-Fi / Bluetooth firmware from this box's own Android"
+rm -rf fw; mkdir -p fw || fail "mkdir fw"
+KO=""
+for c in /vendor/lib/modules/8822es.ko /vendor/lib/modules/8822cs.ko /vendor/lib/modules/8822e.ko; do
+	[ -f "$c" ] && KO=$c && break
+done
+if [ -n "$KO" ] && $D/jmsc200a-fw "$KO" fw >/dev/null 2>&1 && [ -s fw/rtw8822e_fw.bin ]; then
+	echo "   Wi-Fi firmware: $(stat -c %s fw/rtw8822e_fw.bin) bytes from $KO"
+else
+	echo "   NOTE: no Wi-Fi firmware found; Wi-Fi will not work (Ethernet does)"
+	rm -f fw/rtw8822e_fw.bin fw/rtw8822e_wow_fw.bin
+fi
+BTF=""; BTC=""
+for c in /vendor/firmware/rtl8822es_8822cs_fw /vendor/firmware/rtl8822es_fw /vendor/firmware/rtl8822e_8822c_fw; do
+	[ -f "$c" ] && BTF=$c && break
+done
+for c in /vendor/firmware/rtl8822es_8822cs_config /vendor/firmware/rtl8822es_config /vendor/firmware/rtl8822e_8822c_config; do
+	[ -f "$c" ] && BTC=$c && break
+done
+if [ -n "$BTF" ] && [ -n "$BTC" ]; then
+	cp "$BTF" fw/rtl8822es_fw.bin && cp "$BTC" fw/rtl8822es_config.bin || fail "copy Bluetooth firmware"
+	echo "   Bluetooth firmware: from $BTF"
+else
+	echo "   NOTE: no Bluetooth firmware found; Bluetooth will not work"
+fi
+
+wr_boot_a() { # FILE OFFSET_MIB WHAT
+	sz=$(stat -c %s "$1")
+	dd if="$1" of=$BN/boot_a bs=1M seek="$2" conv=notrunc 2>/dev/null || fail "write $3"
+	sync
+	echo 3 > /proc/sys/vm/drop_caches
+	cnt=$(( (sz + 1048575) / 1048576 ))
+	md=$(dd if=$BN/boot_a bs=1M skip="$2" count=$cnt 2>/dev/null | head -c "$sz" | md5sum | cut -d' ' -f1)
+	[ "$md" = "$(md5sum < "$1" | cut -d' ' -f1)" ] || fail "$3 readback"
+	echo "   $3 verified ($sz bytes at +$2 MiB)"
+}
+
+step "boot_a (the unused Android slot): kernels and device tree"
+wr_boot_a boot-ml.img 0 "fallback kernel"
+wr_boot_a boot-ml.img 24 "kernel"
+wr_boot_a fire.dtb 48 "device tree"
+# clear the old log areas (56-64 MiB) so diagnostics only show this installation
+dd if=/dev/zero of=$BN/boot_a bs=1M seek=56 count=8 conv=notrunc 2>/dev/null
 sync
-echo 3 > /proc/sys/vm/drop_caches
-vmd=$(dd if=$BN/boot_a bs=1M count=14 2>/dev/null | head -c $VSZ | md5sum | cut -d' ' -f1)
-[ "$vmd" = "$(md5sum < boot-vendor.img | cut -d' ' -f1)" ] || fail "vendor image readback"
-echo "   vendor image verified ($(stat -c %s boot-vendor.img) bytes)"
 
-step "boot_a: mainline kernel @24M"
-MSZ=$(stat -c %s boot-ml.img)
-dd if=boot-ml.img of=$BN/boot_a bs=1M seek=24 conv=notrunc 2>/dev/null || fail "write mainline image"
-sync
-echo 3 > /proc/sys/vm/drop_caches
-mmd=$(dd if=$BN/boot_a bs=1M skip=24 count=25 2>/dev/null | head -c $MSZ | md5sum | cut -d' ' -f1)
-[ "$mmd" = "$(md5sum < boot-ml.img | cut -d' ' -f1)" ] || fail "mainline image readback"
-echo "   mainline image verified ($MSZ bytes)"
-
-step "boot_a: dtb @48M"
-DSZ=$(stat -c %s fire.dtb)
-dd if=fire.dtb of=$BN/boot_a bs=1M seek=48 conv=notrunc 2>/dev/null || fail "write dtb"
-sync
-echo 3 > /proc/sys/vm/drop_caches
-dmd=$(dd if=$BN/boot_a bs=1M skip=48 count=1 2>/dev/null | head -c $DSZ | md5sum | cut -d' ' -f1)
-[ "$dmd" = "$(md5sum < fire.dtb | cut -d' ' -f1)" ] || fail "dtb readback"
-dd if=$BN/boot_a bs=8 count=1 2>/dev/null | grep -q 'ANDROID!' || fail "boot_a header (after)"
-echo "   dtb verified ($DSZ bytes); boot_a header intact"
-
-step "cache: unmount and write the rescue system"
-grep -q " /cache " /proc/mounts && { umount /cache || fail "cannot unmount /cache"; }
+step "cache: rescue system"
+grep -q " /cache " /proc/mounts && { umount /cache || fail "cannot unmount /cache (restart Android and try again)"; }
 grep -q " /cache " /proc/mounts && fail "/cache still mounted"
 RSZ=$(stat -c %s rescue.img)
 [ "$RSZ" -lt 1610612736 ] || fail "rescue.img larger than the cache partition"
@@ -61,14 +104,54 @@ rmd=$(dd if=$BN/cache bs=1M 2>/dev/null | head -c $RSZ | md5sum | cut -d' ' -f1)
 [ "$rmd" = "$(md5sum < rescue.img | cut -d' ' -f1)" ] || fail "rescue readback"
 echo "   rescue system verified ($RSZ bytes)"
 
-step "env: boot chain"
-CUR=$(md5sum $BN/env | cut -d' ' -f1)
-$E write $BN/env env-new.img "$CUR" || fail "env write (see messages above; nothing was rebooted)"
-$E check $BN/env | grep -q 'verdict: SAFE' || fail "env final check"
-echo "   boot chain written and verified"
-
-step "rebooting into the rescue system (linux_tries=3)"
+step "cache: this box's firmware and your account for the rescue system"
+rm -rf cachemnt; mkdir -p cachemnt
+mount -t ext4 -o rw,noatime $BN/cache cachemnt || fail "cannot mount the rescue filesystem"
+J=cachemnt/debian/var/lib/jmsc200a
+cfail() { umount cachemnt 2>/dev/null; fail "$*"; }
+[ -x cachemnt/debian/usr/local/sbin/jmsc200a-stage2 ] || cfail "rescue image has no jmsc200a-stage2"
+mkdir -p "$J/payload" || cfail "payload dir"
+for f in fw/*.bin; do
+	[ -f "$f" ] && { cp "$f" "$J/payload/" || cfail "cannot store $f"; }
+done
+cp install-user "$J/install-user" || cfail "cannot store install-user"
+cp install-password "$J/install-password" && chmod 600 "$J/install-password" || cfail "cannot store install-password"
+if [ -s user-authorized_keys ]; then
+	cp user-authorized_keys "$J/user-authorized_keys" && chmod 600 "$J/user-authorized_keys" ||
+		cfail "cannot store user-authorized_keys"
+fi
+: > "$J/auto-install" || cfail "cannot write the auto-install marker"
 sync
-echo "STAGE1 OK at $(date)"
+umount cachemnt || fail "cannot unmount the modified cache filesystem"
+mount -t ext4 -o ro,noatime $BN/cache cachemnt || fail "cannot remount cache for verification"
+cmp -s install-user "$J/install-user" && cmp -s install-password "$J/install-password" &&
+	[ -f "$J/auto-install" ] || cfail "cache readback (account files)"
+for f in fw/*.bin; do
+	[ -f "$f" ] && { cmp -s "$f" "$J/payload/${f#fw/}" || cfail "cache readback: $f"; }
+done
+umount cachemnt
+rm -f install-password
+sync
+echo "   verified"
+
+step "boot settings (env): add the Linux boot chain"
+ML=""
+for w in $(cat /proc/cmdline); do
+	case "$w" in blkdevparts=*) ML=$w ;; esac
+done
+[ -n "$ML" ] || fail "no blkdevparts=... in the Android kernel command line"
+printf '%s\n' "$ML" > ml_parts.txt
+$E native $BN/env env-new.img ml_parts.txt --tries 3 || fail "cannot build the new env from this box's own env"
+$E check env-new.img | grep -q 'verdict: SAFE' || fail "generated env is not safe"
+$E check env-new.img | grep -q 'linux boot chain: present' || fail "generated env has no Linux chain"
+CUR=$(md5sum $BN/env | cut -d' ' -f1)
+$E write $BN/env env-new.img "$CUR" || fail "env write (nothing was rebooted; the old env is in place)"
+$E check $BN/env | grep -q 'verdict: SAFE' || fail "env final check"
+$E check $BN/env | grep -q 'linux boot chain: present' || fail "env final check: chain missing"
+echo "   boot chain written and verified (both copies)"
+
+step "restarting into the rescue system; it finishes the installation by itself"
+sync
+echo "STAGE1 RESULT: OK"
 sleep 2
 reboot

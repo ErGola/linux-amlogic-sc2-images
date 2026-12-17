@@ -20,11 +20,11 @@ m=$(getprop ro.product.model)
 [ "$m" = JMSC200A ] && say PASS "model: $m" || say FAIL "model: '$m' is not a JMSC200A"
 say INFO "device: $(getprop ro.product.device), hardware id: $(getprop ro.boot.hardwareid)"
 
-# 3. firmware version (only 25.1.9 has been seen; others are allowed with a warning)
+# 3. firmware version (the two seen builds are tested; others allowed with a warning)
 fp=$(getprop ro.build.fingerprint)
 case "$fp" in
-*/25.1.9/*) say PASS "Android firmware: 25.1.9" ;;
-*) say WARN "Android firmware: '$fp' has not been tested (tested: 25.1.9)" ;;
+*/25.1.9/*|*/24.2.15/*) say PASS "Android firmware: tested build (${fp#*/})" ;;
+*) say WARN "Android firmware: '$fp' has not been tested (tested: 24.2.15, 25.1.9)" ;;
 esac
 say INFO "bootloader: $(getprop ro.boot.bootloader), security patch: $(getprop ro.build.version.security_patch)"
 
@@ -84,10 +84,31 @@ case "$chip" in
 esac
 
 # 9. Wi-Fi / Bluetooth firmware sources on this unit (missing = no Wi-Fi/BT later, not fatal)
-bt=$(ls /vendor/firmware 2>/dev/null | grep -i 8822 | tr '\n' ' ')
-[ -n "$bt" ] && say PASS "Bluetooth firmware source: $bt" || say WARN "Bluetooth firmware source: not found"
-wf=$(ls /vendor/lib/modules 2>/dev/null | grep -i 8822 | tr '\n' ' ')
-[ -n "$wf" ] && say PASS "Wi-Fi driver source: $wf" || say WARN "Wi-Fi driver source: not found"
+bt=""
+for f in /vendor/firmware/rtl8822es_8822cs_fw /vendor/firmware/rtl8822es_fw /vendor/firmware/rtl8822e_8822c_fw; do
+	[ -f "$f" ] && bt="$bt $(basename $f)" && break
+done
+for f in /vendor/firmware/rtl8822es_8822cs_config /vendor/firmware/rtl8822es_config /vendor/firmware/rtl8822e_8822c_config; do
+	[ -f "$f" ] && bt="$bt $(basename $f)" && break
+done
+[ -n "$bt" ] && say PASS "Bluetooth firmware source:$bt" || say WARN "Bluetooth firmware source: not found"
+wf=""
+for c in /vendor/lib/modules/8822es.ko /vendor/lib/modules/8822cs.ko /vendor/lib/modules/8822e.ko; do
+	[ -f "$c" ] && wf="$wf $(basename $c)" && break
+done
+[ -n "$wf" ] && say PASS "Wi-Fi driver source:$wf" || say WARN "Wi-Fi driver source: not found"
+
+# 10. free space needed for backup/stage1 payload (the backup is ~4 GB)
+dk=$(df -k /data 2>/dev/null | awk 'NR==2 {print $4}')
+case "$dk" in
+''|*[!0-9]*) say WARN "free space on /data: unknown" ;;
+*)
+	if [ "$dk" -ge 6291456 ]; then
+		say PASS "free space on /data: $((dk / 1024)) MiB (need 6144 MiB)"
+	else
+		say FAIL "free space on /data: $((dk / 1024)) MiB (need 6144 MiB; free space in Android first)"
+	fi ;;
+esac
 
 [ $fails = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL ($fails)"
 [ $fails = 0 ]

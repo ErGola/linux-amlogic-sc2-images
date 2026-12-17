@@ -1,0 +1,37 @@
+# Changelog
+
+## 0.1.0-beta1 (not released yet: final hardware test pending)
+
+First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer for Windows
+(`install.bat`) and Linux (`install.sh`).
+
+- Debian 13 (trixie) arm64, built with debootstrap; NetworkManager (`nmtui` for Wi-Fi), SSH,
+  `sudo`, avahi (`jmsc200a.local`), btrfs snapshots before every `apt` run and daily.
+- Kernel: mainline Linux 7.3.9 + the SC2/JMSC200A series, `sc2-v7.3.9` tag `sc2-v7.3.9-v5.2`
+  (commit c2edde420b tree).
+- Installer: file verification, adb download offer, root detection (adb root / `su`), read-only box
+  check, verified full backup to the PC, user account and optional SSH key, typed
+  `I ACCEPT THE RISK`, unattended stage 2 and first start, waiting for Linux on the network,
+  diagnostics, return to stock Android over SSH or adb.
+- Wi-Fi/Bluetooth firmware taken from each box's own Android at installation (`jmsc200a-fw`).
+- Boot ladder: current kernel x2, fallback kernel, rescue system (held once it has started), Android.
+  The rescue system now runs the mainline fallback kernel; no vendor kernel or vendor module is
+  used.
+- No keys, passwords, fixed addresses or firmware in the images; SSH host keys are created on
+  each box.
+
+### Test log
+
+The box-side flow (check, backup, stage 1, rescue, stage 2, fresh install, snapshots, rollback from
+Linux and from the rescue system, kernel trial promotion and rejection, env copy divergence, return
+to stock with factory reset) was tested on a second JMSC200A (hardware id V06, Android 24.2.15,
+slot `_b`) on 2026-12-17 with the development build (vendor-kernel rescue). Offline for this
+release: env generator Python/C byte-identical, shell syntax and shellcheck, PowerShell parse.
+**Still to do before publishing:** the complete zip flow through `install.bat` on hardware.
+
+### Known limitations
+
+- Only boxes with active slot `_b` (the tested units); `_a` boxes are refused.
+- No hardware video decoding, HDMI audio, CEC or IR remote yet; CPU limited to 1512 MHz.
+- No automatic rollback after failed starts (rescue system + `jmsc200a-rollback` instead).
+- Tested on the author's units only.

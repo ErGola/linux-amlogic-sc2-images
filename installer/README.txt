@@ -1,0 +1,42 @@
+Debian Linux for the Jio JMSC200A - release @VERSION@
+=====================================================
+
+Unofficial, Debian-based. Not affiliated with Jio, Amlogic, Realtek or Debian.
+
+FLASH AT YOUR OWN RISK. Installing changes the software on the box's internal
+storage and can leave it unable to start. The author is not responsible for
+any damage or loss; there is no warranty (LICENSE.txt, sections 11 and 12).
+Use only a box you own and can afford to lose. Installing ERASES Android's
+user data (apps, logins, files in Android).
+
+What you need
+-------------
+- A Jio JMSC200A that is already unlocked and rooted (not covered here),
+  with active slot _b (the installer checks this).
+- A Windows 10/11 or Linux PC, a USB cable (or the box on your network),
+  about 10 GB free disk space on the PC.
+- An Ethernet cable from the box to your router (recommended).
+- 30-60 minutes. Do not unplug the box while it installs.
+
+How to install
+--------------
+1. Unpack this whole zip into a folder with a short path, e.g. C:\jmsc200a
+2. On the box (Android): Settings > Device Preferences > About: tap "Build"
+   7 times. Then Developer options: turn on USB debugging. Connect the USB cable.
+3. Windows: double-click install.bat
+   Linux:   ./install.sh
+4. Choose "1) Install Linux" and follow the instructions. The installer:
+   - checks the downloaded files and the box (nothing is changed),
+   - copies a full backup of the box to the "backups" folder (keep it!),
+   - asks for your Linux user name and password,
+   - asks you to type I ACCEPT THE RISK,
+   - installs and waits until Linux has started (5-20 minutes).
+5. Log in: ssh <user>@jmsc200a.local  (or the IP address shown on the TV),
+   or with a USB keyboard on the TV. Wi-Fi: sudo nmtui
+
+Back to Android: run the installer again and choose "3) Return to stock Android".
+Problems: docs/RECOVERY.md in the repository below, or option 4 (diagnostics).
+
+Documentation and source code:
+  https://github.com/themayankraut/linux-amlogic-sc2-images
+Kernel source: https://github.com/themayankraut/linux-amlogic-sc2

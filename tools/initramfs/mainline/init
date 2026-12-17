@@ -6,9 +6,12 @@
 #  - root marker: /etc/jmsc200a-root (/etc/jiolinux-root also accepted)
 #  1. partitions come from blkdevparts= (cmdline): link /dev/<PARTNAME>
 #  2. feed the watchdog, leave breadcrumbs + dmesg in boot_a
-#  3. switch_root into the main system; `jshell=1` skips it
-#  4. fallback: telnet netshell on eth0/end0, then reboot
-# boot_a layout: 0 vendor image | 24M mainline image | 48M mainline dtb | 56M dmesg (1M) | 60M crumbs
+#  3. `jroot=cache`: switch_root into the rescue system (cache:/debian)
+#  4. apply a pending snapshot rollback, or do a fresh installation (stage 2)
+#  5. switch_root into the main system (btrfs @ on userdata)
+#  6. otherwise: kernel log to boot_a, restart (the U-Boot boot counter moves on)
+# boot_a layout: 0 fallback mainline image | 24M current mainline image | 48M dtb |
+#                56M dmesg (1M) | 60M crumbs
 SESSION=900
 B=/bin/busybox
 $B mkdir -p /proc /sys /dev /mnt /newroot /tmp /run /bin /sbin /usr/bin /usr/sbin
@@ -40,6 +43,46 @@ link_parts() {   # blkdevparts names -> /dev/<name>
   done
 }
 
+# Fresh install: create the account picked by the user in stage 1. The rescue
+# system (stage 2) wrote user.conf and the user's SSH keys onto cache.
+provision_user() {
+  CONF=/mnt/debian/var/lib/jmsc200a/user.conf
+  KEYS=/mnt/debian/var/lib/jmsc200a/user-authorized_keys
+  R=/newroot/@
+  [ -f "$CONF" ] || { k "provision: no user.conf on cache"; return 1; }
+  uname=$(sed -n 's/^USER=//p' "$CONF" | head -n 1)
+  hsh=$(sed -n 's/^HASH=//p' "$CONF" | head -n 1)
+  case "$uname" in
+  ''|*[!a-z0-9_-]*|[0-9]*|[-_]*) k "provision: invalid user name"; return 1 ;;
+  esac
+  [ ${#uname} -le 32 ] || { k "provision: user name too long"; return 1; }
+  [ ${#hsh} -ge 20 ] && [ ${#hsh} -le 256 ] || { k "provision: bad password hash length"; return 1; }
+  printf '%s\n' "$hsh" | grep -q '^[$][56y][$][A-Za-z0-9./]*$' || { k "provision: bad password hash"; return 1; }
+  if grep -q "^$uname:" "$R/etc/passwd"; then
+    k "provision: user $uname already exists"; return 0
+  fi
+  echo "$uname:x:1000:1000:$uname:/home/$uname:/bin/bash" >> "$R/etc/passwd"
+  echo "$uname:x:1000:" >> "$R/etc/group"
+  echo "$uname:$hsh:20796:0:99999:7:::" >> "$R/etc/shadow"
+  echo "$uname:!::" >> "$R/etc/gshadow"
+  for g in sudo audio video render input plugdev netdev dialout; do
+    grep -q "^$g:" "$R/etc/group" || continue
+    awk -F: -v OFS=: -v g="$g" -v u="$uname" '$1 == g { if ($4 == "") $4 = u; else if (index("," $4 ",", "," u ",") == 0) $4 = $4 "," u } { print }' \
+      "$R/etc/group" > "$R/etc/group.tmp" && mv "$R/etc/group.tmp" "$R/etc/group"
+  done
+  H="/newroot/@home/$uname"
+  mkdir -p "$H"
+  [ -d "$R/etc/skel" ] && cp -a "$R/etc/skel/." "$H/" 2>/dev/null
+  if [ -s "$KEYS" ]; then
+    mkdir -p "$H/.ssh" && cp "$KEYS" "$H/.ssh/authorized_keys" &&
+      chmod 700 "$H/.ssh" && chmod 600 "$H/.ssh/authorized_keys" ||
+      { k "provision: cannot install SSH keys"; return 1; }
+  fi
+  chown -R 1000:1000 "$H" && chmod 755 "$H" || { k "provision: chown home failed"; return 1; }
+  k "provision: user $uname (uid 1000) ready"
+  return 0
+}
+
 k "start $(uname -r)"
 n=0; while [ ! -e /dev/boot_a ] && [ $n -lt 120 ]; do link_parts; [ -e /dev/boot_a ] || sleep 0.25; n=$((n+1)); done
 k "partitions: $(ls /dev | grep -E '^(boot_a|env|cache|userdata)$' | tr '\n' ' ')"
@@ -59,6 +102,41 @@ if [ -f /lib/modules/modules.order ]; then
   k "modules done, failed:$mfail"
   crumb "modules done fails:$mfail"
 fi
+
+switch_to() {   # $1 = description; /newroot must already be the mounted root
+  k "switching to $1"
+  crumb "switch_root $1"
+  dump_dmesg switch
+  # SIGKILL, not SIGTERM: busybox watchdog disarms the timer (magic close) on SIGTERM. Killed
+  # hard, the hw timer keeps running (60 s) until systemd's RuntimeWatchdogSec takes it over,
+  # so a hang between here and systemd resets the box and the boot ladder moves on.
+  killall -9 watchdog 2>/dev/null
+  mount --move /dev /newroot/dev
+  mount --move /sys /newroot/sys
+  mount --move /proc /newroot/proc
+  exec switch_root /newroot /sbin/init
+}
+
+CMDL=" $(cat /proc/cmdline) "
+
+# ---- rescue system: jroot=cache (boot ladder rung 3, or `jmsc200a-boot rescue`) ----
+# Root is the ext4 filesystem on cache, the system lives in its /debian directory.
+case "$CMDL" in
+*" jroot=cache "*)
+  if [ -b /dev/cache ] && mount -t ext4 -o rw,noatime /dev/cache /mnt; then
+    if [ -x /mnt/debian/sbin/init ]; then
+      mount --bind /mnt/debian /newroot
+      umount -l /mnt   # the bind keeps the cache filesystem mounted
+      switch_to "rescue system (cache)"
+    fi
+    k "no rescue system in cache:/debian"
+    umount /mnt
+  else
+    k "cannot mount cache for the rescue system"
+  fi
+  crumb "rescue FAILED"
+  ;;
+esac
 
 # ---- rollback request from the rescue or main system (written on cache) ----
 # jmsc200a-rollback leaves the chosen snapshot name in
@@ -103,7 +181,6 @@ if [ -b /dev/cache ] && mount -t ext4 -o rw,noatime /dev/cache /mnt; then
   umount /mnt
 fi
 
-CMDL=" $(cat /proc/cmdline) "
 case "$CMDL" in *" jshell=1 "*) NODEB=1 ;; esac
 ROOTOK=""
 if [ -z "$NODEB" ] && [ -b /dev/userdata ]; then
@@ -132,6 +209,7 @@ if [ -z "$NODEB" ] && [ -b /dev/userdata ]; then
           [ -f "$P/rtw8822e_fw.bin" ] && cp "$P/rtw8822e_fw.bin" /newroot/@/lib/firmware/rtw88/rtw8822e_fw.bin
           [ -f "$P/rtl8822es_fw.bin" ] && cp "$P/rtl8822es_fw.bin" /newroot/@/lib/firmware/rtl_bt/rtl8822es_fw.bin
           [ -f "$P/rtl8822es_config.bin" ] && cp "$P/rtl8822es_config.bin" /newroot/@/lib/firmware/rtl_bt/rtl8822es_config.bin
+          provision_user || crumb "fresh install provision FAILED"
           sync
           crumb "fresh install done"
           umount /mnt
@@ -161,44 +239,37 @@ if [ -z "$NODEB" ] && [ -b /dev/userdata ]; then
   [ -z "$ROOTOK" ] && k "cannot mount /dev/userdata (btrfs or ext4)"
   if [ -n "$ROOTOK" ]; then
     if [ -x /newroot/sbin/init ] && { [ -e /newroot/etc/jmsc200a-root ] || [ -e /newroot/etc/jiolinux-root ]; }; then
-      k "switching to the main system on userdata ($ROOTOK)"
-      crumb "switch_root main $ROOTOK"
-      dump_dmesg switch
-      # SIGKILL, not SIGTERM: busybox watchdog disarms the timer (magic close) on SIGTERM. Killed
-      # hard, the hw timer keeps running (60 s) until systemd's RuntimeWatchdogSec takes it over,
-      # so a hang between here and systemd resets the box and the boot ladder moves on.
-      killall -9 watchdog 2>/dev/null
-      mount --move /dev /newroot/dev
-      mount --move /sys /newroot/sys
-      mount --move /proc /newroot/proc
-      exec switch_root /newroot /sbin/init
+      switch_to "main system on userdata ($ROOTOK)"
     fi
     k "userdata mounted ($ROOTOK) but is not a jmsc200a root"
     umount /newroot
   fi
 fi
 
-# ---- fallback: netshell ----
-crumb "fallback netshell"
-IF=""
-for i in eth0 end0; do [ -d /sys/class/net/$i ] && IF=$i; done   # vendor: eth0, mainline: end0
-n=0; while [ -z "$IF" ] && [ $n -lt 40 ]; do
-  for i in eth0 end0; do [ -d /sys/class/net/$i ] && IF=$i; done
-  [ -n "$IF" ] || sleep 0.25; n=$((n+1))
-done
-k "netshell on ${IF:-none}"
-ip link set lo up
-ip addr add 127.0.0.1/8 dev lo
-if [ -n "$IF" ]; then
-  ip link set $IF up
-  ip addr add 169.254.10.2/16 dev $IF 2>/dev/null
-  ip addr add 192.168.137.2/24 dev $IF 2>/dev/null
-  ip addr add 192.168.10.2/24 dev $IF 2>/dev/null
+# ---- fallback ----
+# Nothing could be started. Leave the kernel log in boot_a for diagnosis and
+# restart: the boot counter in U-Boot moves on to the next rung (fallback
+# kernel, rescue system, then Android). `jshell=1` on the command line (set by
+# hand, development only) opens a root shell on the network instead.
+crumb "fallback"
+dump_dmesg fallback
+if [ -n "$NODEB" ]; then
+  IF=""
+  n=0; while [ -z "$IF" ] && [ $n -lt 40 ]; do
+    for i in eth0 end0; do [ -d /sys/class/net/$i ] && IF=$i; done
+    [ -n "$IF" ] || sleep 0.25; n=$((n+1))
+  done
+  ip link set lo up
+  ip addr add 127.0.0.1/8 dev lo
+  if [ -n "$IF" ]; then
+    ip link set $IF up
+    ip addr add 169.254.10.2/16 dev $IF 2>/dev/null
+  fi
+  telnetd -l /bin/sh -p 23 && k "jshell: telnetd on :23 (169.254.10.2)"
+  t=0
+  while [ $t -lt $SESSION ] && [ ! -e /tmp/end ]; do sleep 5; t=$((t+5)); done
 fi
-telnetd -l /bin/sh -p 23 && k "fallback telnetd on :23"
-sleep 20; dump_dmesg netshell
-t=0
-while [ $t -lt $SESSION ] && [ ! -e /tmp/end ]; do sleep 5; t=$((t+5)); done
-k "session over, rebooting"
+k "no system could be started, restarting"
 sync
+sleep 5
 echo b > /proc/sysrq-trigger

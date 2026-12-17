@@ -1,0 +1,15 @@
+[Unit]
+Description=jmsc200a: complete the Linux installation on first rescue boot
+After=local-fs.target
+Before=multi-user.target
+ConditionPathExists=/var/lib/jmsc200a/auto-install
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/jmsc200a-autoinstall
+StandardOutput=journal+console
+StandardError=journal+console
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

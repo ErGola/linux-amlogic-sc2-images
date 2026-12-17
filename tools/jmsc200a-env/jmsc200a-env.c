@@ -15,8 +15,13 @@
  *   jmsc200a-env get   DEV|IMG NAME
  *   jmsc200a-env set   DEV NAME VALUE   change one linux_* variable (both copies,
  *                                    CRC-checked, readback-verified, restored on mismatch)
- *   jmsc200a-env write DEV IMG CUR_MD5  write a PC-built 8 MiB image (CUR_MD5 = md5 of
- *                                    the live device the image was built from)
+ *   jmsc200a-env write DEV IMG CUR_MD5  write a full env image (CUR_MD5 = md5 of the live
+ *                                    device the image was built from)
+ *   jmsc200a-env native DEV OUT ML_PARTS_FILE [--tries N]
+ *                                    build OUT from the unit's own live env: adds the
+ *                                    native Linux boot chain (same variables as
+ *                                    tools/mknative_env.py); ML_PARTS_FILE holds one line
+ *                                    "blkdevparts=..." (from the unit's Android cmdline)
  *
  * Exit codes: 0 ok, 1 not safe / not found / mismatch, 2 usage or I/O error.
  */
@@ -561,17 +566,226 @@ out:
 	return rc;
 }
 
+/* Native boot chain: must match tools/mknative_env.py exactly. */
+#define ML_READ_SIZE	0x1800000
+#define ML_DTB_OFF	0x3000000
+/*
+ * boot_a: 0 = fallback mainline image (the release kernel, used for the rescue
+ * system and the third main-system attempt), 24 MiB = current mainline image
+ * (kernel updates go here), 48 MiB = device tree. No vendor kernel is used.
+ */
+static const char LINUX_BOOT[] =
+	"if test \"${linux_off}\" = \"1\"; then echo linux_boot: off; else "
+	"if test \"${linux_tries}\" = \"4\"; then echo linux_boot: failed 3x plus rescue, booting Android; else "
+	"if test \"${linux_tries}\" = \"3\"; then setenv linux_tries 4; setenv linux_root jroot=cache; setenv linux_img 0x0; "
+	"else if test \"${linux_tries}\" = \"2\"; then setenv linux_tries 3; setenv linux_root; setenv linux_img 0x0; "
+	"else if test \"${linux_tries}\" = \"1\"; then setenv linux_tries 2; setenv linux_root; setenv linux_img 0x1800000; "
+	"else setenv linux_tries 1; setenv linux_root; setenv linux_img 0x1800000; fi; fi; fi; "
+	"if test \"${linux_next}\" = \"rescue\"; then setenv linux_root jroot=cache; setenv linux_img 0x0; setenv linux_next; fi; "
+	"if fdt addr ${dtb_mem_addr}; then else run common_dtb_load; fi; "
+	"if test \"${outputmode}\" = \"576cvbs\"; then setenv outputmode 1080p60hz; setenv hdmimode 1080p60hz; setenv vout_init enable; fi; "
+	"run storeargs; saveenv; run mainline_boot; "
+	"echo linux_boot: returned, booting Android; fi; fi;";
+static const char ML_ARGS[] =
+	"console=ttyS0,921600n8 rw panic=10 loglevel=7 clk_ignore_unused pd_ignore_unused "
+	"coherent_pool=2M softlockup_panic=1 hardlockup_panic=1 "
+	"sysctl.kernel.panic_on_rcu_stall=1 "
+	"jkernel=mainline";
+
+/* jmsc200a-env native DEV OUT ML_PARTS_FILE [--tries N]
+ * Build the new 8 MiB env image on the box from the unit's own live env, so the
+ * PC never needs Python or a per-architecture binary. Preserves every byte past
+ * the two copies. */
+static int cmd_native(int argc, char **argv)
+{
+	unsigned char *live = NULL, *out = NULL, *rb = NULL;
+	static struct copy c[NCOPIES];
+	const char *dev = argv[2], *outpath = argv[3], *mlparts_file = argv[4];
+	const char *tries = "0";
+	char mlparts[1024], mainline_boot[1024], triesbuf[8];
+	char update_saved[2048];
+	int have_update_saved = 0;
+	int fd = -1, ofd = -1, rc = 2;
+
+	if (argc == 7 && !strcmp(argv[5], "--tries"))
+		tries = argv[6];
+	else if (argc != 5) {
+		fprintf(stderr, "usage: %s native DEV OUT ML_PARTS_FILE [--tries N]\n", argv[0]);
+		return 2;
+	}
+	if (strcmp(tries, "0") && strcmp(tries, "1") && strcmp(tries, "2") && strcmp(tries, "3")) {
+		fprintf(stderr, "tries must be 0-3\n");
+		return 2;
+	}
+	/* ml_parts file: exactly one non-empty line, "blkdevparts=..." */
+	{
+		FILE *f = fopen(mlparts_file, "rb");
+		size_t n;
+
+		if (!f) {
+			fprintf(stderr, "%s: %s\n", mlparts_file, strerror(errno));
+			return 2;
+		}
+		n = fread(mlparts, 1, sizeof mlparts - 1, f);
+		fclose(f);
+		while (n && (mlparts[n - 1] == '\n' || mlparts[n - 1] == '\r'))
+			n--;
+		mlparts[n] = 0;
+		if (n < 20 || n >= 1023 || strncmp(mlparts, "blkdevparts=mmcblk", 18) ||
+		    mlparts[18] < '0' || mlparts[18] > '9') {
+			fprintf(stderr, "%s: not a valid blkdevparts=... line\n", mlparts_file);
+			return 2;
+		}
+		for (size_t i = 0; i < n; i++) {
+			if (mlparts[i] < 0x20 || mlparts[i] == 0x7f) {
+				fprintf(stderr, "%s: control byte in blkdevparts line\n", mlparts_file);
+				return 2;
+			}
+		}
+	}
+	snprintf(mainline_boot, sizeof mainline_boot,
+		 "if store read ${dtb_mem_addr} boot_a %#x 0x40000; then "
+		 "if store read ${loadaddr_kernel} boot_a ${linux_img} %#x; then "
+		 "fdt addr ${dtb_mem_addr}; "
+		 "setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} linux_tries=${linux_tries}; "
+		 "bootm ${loadaddr_kernel}; fi; fi; "
+		 "echo mainline_boot: returned, reloading vendor dtb; run common_dtb_load; run storeargs;",
+		 ML_DTB_OFF, ML_READ_SIZE);
+	snprintf(triesbuf, sizeof triesbuf, "%s", tries);
+
+	live = malloc(DEV_SIZE);
+	out = malloc(DEV_SIZE);
+	rb = malloc(DEV_SIZE);
+	if (!live || !out || !rb) {
+		fprintf(stderr, "out of memory\n");
+		goto out;
+	}
+	fd = open(dev, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		fprintf(stderr, "%s: %s\n", dev, strerror(errno));
+		goto out;
+	}
+	if (pread_fd(fd, live, DEV_SIZE, 0)) {
+		fprintf(stderr, "%s: cannot read %u bytes\n", dev, DEV_SIZE);
+		goto out;
+	}
+	close(fd);
+	fd = -1;
+	for (int i = 0; i < NCOPIES; i++) {
+		memcpy(c[i].buf, live + (size_t)i * COPY_SIZE, COPY_SIZE);
+		uint32_t stored = c[i].buf[0] | c[i].buf[1] << 8 | c[i].buf[2] << 16 | (uint32_t)c[i].buf[3] << 24;
+		if (crc32(c[i].buf + 4, COPY_SIZE - 4) != stored) {
+			fprintf(stderr, "ABORT: live env copy %d has a bad CRC\n", i);
+			goto out;
+		}
+	}
+	if (memcmp(c[0].buf, c[1].buf, COPY_SIZE)) {
+		const char *lock0 = get(&c[0], "lock");
+
+		if (!lock0 || strcmp(lock0, UNLOCKED)) {
+			fprintf(stderr, "ABORT: env copies differ and copy 0 is not unlocked\n");
+			goto out;
+		}
+		fprintf(stderr, "note: env copies differ (vendor U-Boot saves copy 0 only); using copy 0 and re-synchronising copy 1\n");
+		memcpy(c[1].buf, c[0].buf, COPY_SIZE);
+	}
+	{
+		const char *lock = get(&c[0], "lock");
+
+		if (!lock || strcmp(lock, UNLOCKED)) {
+			fprintf(stderr, "ABORT: live env is not unlocked (lock must be %s)\n", UNLOCKED);
+			goto out;
+		}
+		static const char *need[] = { "storeboot", "common_dtb_load", "storeargs" };
+
+		for (int i = 0; i < 3; i++)
+			if (!get(&c[0], need[i])) {
+				fprintf(stderr, "ABORT: live env has no %s (unexpected boot chain)\n", need[i]);
+				goto out;
+			}
+		const char *lk = get(&c[0], "loadaddr_kernel");
+		const char *dt = get(&c[0], "dtb_mem_addr");
+
+		if (!lk || strcmp(lk, "0x3080000") || !dt || strcmp(dt, "0x1000000")) {
+			fprintf(stderr, "ABORT: unexpected loadaddr_kernel/dtb_mem_addr\n");
+			goto out;
+		}
+		/* the one-shot test chain must not stay armed */
+		const char *uo = get(&c[0], "update_orig");
+
+		if (uo && strlen(uo) < sizeof update_saved) {
+			strcpy(update_saved, uo);
+			have_update_saved = 1;
+		}
+	}
+	/* both copies start identical, then receive the same edits */
+	if (splice_var(c, "bootcmd", "run linux_boot; run storeboot") ||
+	    splice_var(c, "linux_boot", LINUX_BOOT) ||
+	    splice_var(c, "mainline_boot", mainline_boot) ||
+	    splice_var(c, "ml_args", ML_ARGS) ||
+	    splice_var(c, "ml_parts", mlparts) ||
+	    splice_var(c, "linux_tries", triesbuf) ||
+	    (have_update_saved && splice_var(c, "update", update_saved))) {
+		fprintf(stderr, "cannot build env (one variable is too large to fit)\n");
+		goto out;
+	}
+	{
+		const char *lock = get(&c[0], "lock");
+		const char *bc = get(&c[0], "bootcmd");
+
+		if (!lock || strcmp(lock, UNLOCKED) || !bc || strcmp(bc, "run linux_boot; run storeboot")) {
+			fprintf(stderr, "internal check failed on the new env\n");
+			goto out;
+		}
+	}
+	memcpy(out, live, DEV_SIZE);
+	memcpy(out, c[0].buf, COPY_SIZE);
+	memcpy(out + COPY_SIZE, c[1].buf, COPY_SIZE);
+	ofd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (ofd < 0 || pwrite_fd(ofd, out, DEV_SIZE, 0)) {
+		fprintf(stderr, "%s: %s\n", outpath, strerror(errno));
+		if (ofd >= 0) close(ofd);
+		goto out;
+	}
+	close(ofd);
+	ofd = -1;
+	/* verify the file written */
+	fd = open(outpath, O_RDONLY | O_CLOEXEC);
+	if (fd < 0 || pread_fd(fd, rb, DEV_SIZE, 0) || memcmp(rb, out, DEV_SIZE)) {
+		fprintf(stderr, "%s: readback mismatch after write\n", outpath);
+		unlink(outpath);
+		goto out;
+	}
+	close(fd);
+	fd = -1;
+	printf("native env written: %s (ml_parts %u chars, linux_tries=%s, lock=%s)\n",
+	       outpath, (unsigned)strlen(mlparts), triesbuf, UNLOCKED);
+	rc = 0;
+out:
+	if (fd >= 0) close(fd);
+	if (ofd >= 0) close(ofd);
+	free(live);
+	free(out);
+	free(rb);
+	return rc;
+}
+
 int main(int argc, char **argv)
 {
 	static struct copy c[NCOPIES];
 
+	crc_init();
+	if (argc >= 2 && !strcmp(argv[1], "native"))
+		return cmd_native(argc, argv);
+
 	if (argc < 3) {
 		fprintf(stderr, "usage: %s check|dump|get DEV|IMG [NAME]\n"
 				"       %s set DEV NAME VALUE\n"
-				"       %s write DEV IMG CUR_MD5\n", argv[0], argv[0], argv[0]);
+				"       %s write DEV IMG CUR_MD5\n"
+				"       %s native DEV OUT ML_PARTS_FILE [--tries N]\n",
+				argv[0], argv[0], argv[0], argv[0]);
 		return 2;
 	}
-	crc_init();
 	if (read_all(argv[2], c))
 		return 2;
 	for (int i = 0; i < NCOPIES; i++) {

@@ -1,11 +1,8 @@
 # linux-amlogic-sc2-images
 
-> **DRAFT - not released yet.** The installer and these guides are being tested end to end on a
-> real unit. Do not use anything here until a release is published under "Releases".
-
-Unofficial Debian-based Linux images for the **Jio JMSC200A** set-top box (Amlogic SC2 / S905X4),
-running a **mainline Linux kernel** that boots natively from the box's eMMC, with stock Android
-kept as a fallback.
+**Debian Linux for the Jio JMSC200A set-top box** (Amlogic SC2 / S905X4), running a **mainline
+Linux kernel** natively from the box's internal storage, with a rescue system and stock Android
+kept as fallbacks. You install it from a Windows or Linux PC with one installer.
 
 > [!WARNING]
 > **Flash at your own risk.** Installing this changes the software on your box's internal storage.
@@ -17,107 +14,136 @@ kept as a fallback.
 >   "as is", **without any warranty** (see [LICENSE](LICENSE), sections 11 and 12).
 > - Only use it on a box **you own and can afford to lose**. Do not use it on a rented or leased
 >   unit, or on a box you need for your TV/internet service.
-> - Everything here was developed and tested on **one unit only: the author's personal JMSC200A**.
->   Other units, even of the same model, may have different hardware or firmware. Nothing has been
->   tested on any other box.
+> - Developed and tested on **the author's own JMSC200A units only**. Other units, even of the same
+>   model, may have different hardware or firmware.
+> - Installing **erases Android's user data** (apps, logins and files in Android).
 > - By installing, you accept these risks.
 
 Not affiliated with, endorsed by or supported by Jio, Amlogic, Realtek or the Debian project.
-"Debian" is a registered trademark of Software in the Public Interest, Inc.; these are unofficial,
-Debian-based images.
+"Debian" is a registered trademark of Software in the Public Interest, Inc.; this is an unofficial,
+Debian-based system.
 
-## What works, what doesn't
+## Quick start
+
+1. Check that you have what's needed (next section).
+2. Download `jmsc200a-linux-<version>.zip` from the
+   [**Releases**](https://github.com/themayankraut/linux-amlogic-sc2-images/releases) page and
+   unpack it into a folder with a short path, e.g. `C:\jmsc200a`.
+3. On the box, in Android: *Settings > Device Preferences > About*, tap *Build* 7 times, then
+   *Developer options > USB debugging* on. Connect the box to the PC with a USB cable, and to your
+   router with an Ethernet cable.
+4. **Windows:** double-click `install.bat`. **Linux:** run `./install.sh`.
+5. Choose **1) Install Linux** and follow the instructions. The installer checks everything first,
+   saves a full backup of the box on your PC, asks for your user name and password, and waits until
+   Linux has started.
+6. Log in: `ssh <your user>@jmsc200a.local`, or with a USB keyboard on the TV.
+
+The full guide with screenshots of each step's output is in [docs/INSTALL.md](docs/INSTALL.md).
+
+## What you need
+
+- A **Jio JMSC200A** that is **already unlocked and rooted** (adb as root, or `su`). This project
+  does not cover unlocking or rooting. The installer refuses other models and locked boxes.
+- Android's **active slot must be `_b`** (the installer checks; see the [FAQ](#faq)).
+- A **Windows 10/11 or Linux PC** with about 10 GB free disk space. `adb` is downloaded by the
+  installer from Google if it is not installed.
+- An **Ethernet** connection for the box (Wi-Fi works after installation, see below).
+- 30-60 minutes, and the box's own power adapter. Don't unplug the box during installation.
+
+## What works
 
 | Area | State | Notes |
 |---|---|---|
-| Boot | ✅ native | Power on → Linux. Automatic fallback to a second kernel, then to Android |
-| CPU | ✅ | 4× Cortex-A55, frequency scaling 100-1512 MHz (higher frequencies not yet) |
-| eMMC | ✅ | HS200 (≈114 MB/s read) |
-| Ethernet | ✅ | 100 Mbit/s |
-| Wi-Fi | ✅ ⚠️ | RTL8822ES, 5 GHz 2x2, measured ~360 Mbit/s send / ~290 Mbit/s receive. **Firmware not included** (see below) |
-| Bluetooth | ✅ ⚠️ | RTL8822ES over UART. **Firmware not included** (see below) |
-| USB | ✅ | Host port (USB 2.0) |
-| HDMI | ✅ | Console and desktop up to 1080p60 (CEA modes) |
-| GPU | ✅ | Mali-G31 with panfrost (OpenGL ES 3.1) |
-| Video overlay | ✅ | NV12, NV21, YUYV, I420, YUV422 |
-| Thermal / cooling | ✅ | CPU throttling from 85 °C |
-| Hardware video decoding | ❌ | Not available: 1080p video plays with CPU decoding only, 4K not |
-| HDMI audio | ❌ | Not yet |
-| HDMI CEC, IR remote | ❌ | Not yet |
-| CPU idle states, CPU above 1512 MHz | ❌ | Not yet |
-| Suspend / resume | ❔ | Not tested |
+| Boot | yes | Native from eMMC. Automatic fallback: second kernel, rescue system, then Android |
+| CPU | yes | 4x Cortex-A55, frequency scaling 100-1512 MHz (higher frequencies not yet) |
+| eMMC | yes | HS200 (about 114 MB/s read) |
+| Ethernet | yes | 100 Mbit/s |
+| Wi-Fi | yes* | RTL8822ES, 5 GHz 2x2, measured ~360 Mbit/s send / ~290 Mbit/s receive |
+| Bluetooth | yes* | RTL8822ES over UART |
+| USB | yes | Host port (USB 2.0) |
+| HDMI | yes | Console and desktop up to 1080p60 |
+| GPU | yes | Mali-G31 with panfrost (OpenGL ES 3.1) |
+| Thermal | yes | CPU throttling from 85 °C |
+| Hardware video decoding | no | 1080p plays with CPU decoding only, 4K does not |
+| HDMI audio, HDMI CEC, IR remote | no | not yet |
+| Suspend / resume | untested | |
 
-**Good for:** home server, NAS, Docker, Pi-hole/AdGuard, Home Assistant, SSH box, light desktop.
+\* Wi-Fi/Bluetooth need Realtek firmware that isn't in linux-firmware yet and isn't included here.
+The installer copies it from **your own box's Android** during installation; it never leaves your
+unit. See [docs/FIRMWARE.md](docs/FIRMWARE.md).
+
+**Good for:** home server, NAS, Docker, Pi-hole/AdGuard Home, Home Assistant, SSH box, light desktop.
 **Not good for:** media playback (no hardware decoding), anything needing HDMI audio.
 
-## How it is built to be safe
+## How it protects your box
 
 ```
 power on
-  └─ main Linux kernel (boot_a) ───────── boots → normal use
-       └─ fails twice in a row
-            └─ vendor kernel + rescue system (cache)
-                 └─ fails too → stock Android (never modified)
+  ├─ Linux with the current kernel        (tried twice)
+  ├─ Linux with the fallback kernel        (third try)
+  ├─ rescue system on the cache partition  (fourth try)
+  └─ stock Android                         (last resort, see below)
 ```
 
-- **Nothing that starts the box is ever written:** the bootloader, TEE, factory and calibration
-  partitions are never touched. Only `boot_a`, `cache`, `userdata` and the boot settings (`env`)
-  are used.
-- **Backup first:** the installer copies the box's partitions to your PC and checks them before it
-  writes anything. Without a verified backup it does not continue.
-- **Your box's own settings:** the boot chain is generated from your unit's own `env`, keeping its
-  unlock state. Both copies are written, read back and verified before any reboot.
-- **Kernel updates are tried first:** a new kernel boots once on trial and only becomes the main one
-  after a successful boot; if it fails, the previous good kernel is restored from the rescue system
-  automatically.
-- **Snapshots:** the system lives on btrfs; a snapshot is taken before every `apt` run and daily.
-  A broken system can be rolled back from the main system or the rescue system without touching
-  your files in `/home`.
-- **Way back:** a script restores the backed-up partitions, then a factory reset in Android
-  recovery returns the box to Android as it was before the installation (still unlocked and
-  rooted).
+- **Nothing that starts the box is ever written:** bootloader, TEE, factory and calibration data
+  stay untouched. Only `boot_a` (the unused Android slot), `cache`, `userdata` and the boot
+  settings (`env`) are used. Android itself (`boot_b`, `super`, `vbmeta`) is never modified.
+- **Verified backup first:** without a complete backup on your PC, checked file by file, the
+  installer does not write anything.
+- **Your box's own settings:** the boot chain is added to your unit's own `env`, keeping its unlock
+  state; both copies are written, read back and compared before the box restarts.
+- **Kernel updates are tried first** and become the "good" kernel only after a complete boot.
+- **Snapshots:** the system lives on btrfs; a snapshot is taken before every `apt` run and daily,
+  and you can roll back from Linux or the rescue system without touching `/home`.
+- **Back to stock:** the installer's *Return to stock Android* option writes your backup back and
+  lets Android do a factory reset.
 
-## Before you start
-
-You need:
-- A **Jio JMSC200A** (other JMSx models are refused by the installer).
-- The box **already unlocked and rooted**. This project does not cover unlocking or rooting, and
-  boxes with newer firmware may not be unlockable at all.
-- A PC (Windows or Linux) with `adb`, a USB cable, and about 10 GB free space for the backup.
-- 30-60 minutes, and a stable power supply for the box during installation.
-
-Read [docs/INSTALL.md](docs/INSTALL.md) fully before starting, and keep
-[docs/RECOVERY.md](docs/RECOVERY.md) at hand.
-
-## Wi-Fi and Bluetooth firmware
-
-The RTL8822ES needs firmware files from Realtek (`rtw88/rtw8822e_fw.bin`, `rtw88/rtw8822e_wow_fw.bin`,
-`rtl_bt/rtl8822es_fw.bin`, `rtl_bt/rtl8822es_config.bin`). They are not in linux-firmware yet and
-are **not included** in these images. The installer copies them from **your own box's Android
-system** during installation; they never leave your unit. [docs/FIRMWARE.md](docs/FIRMWARE.md) has
-the details. If that fails, everything else still works (use Ethernet).
+**Know this:** if Linux, the fallback kernel *and* the rescue system all fail, Android starts. Android
+finds Linux's file system in its user-data space and formats it like a factory reset: the box works
+again (as Android), but **Linux and your files in `/home` are lost**. Keep copies of important files.
 
 ## Documentation
 
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | step-by-step installation |
-| [docs/RECOVERY.md](docs/RECOVERY.md) | what to do if something goes wrong, and returning to stock Android |
+| [docs/RECOVERY.md](docs/RECOVERY.md) | when something goes wrong, and returning to stock Android |
 | [docs/UPDATES.md](docs/UPDATES.md) | system and kernel updates, snapshots, rollback |
-| [docs/DESIGN.md](docs/DESIGN.md) | partition layout and boot chain in detail |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Wi-Fi / Bluetooth firmware |
-| [RELEASE.md](RELEASE.md) | draft release notes and initial test log (not released yet) |
+| [docs/DESIGN.md](docs/DESIGN.md) | partition layout and boot chain in detail |
+| [docs/BUILDING.md](docs/BUILDING.md) | building the release yourself |
+| [CHANGELOG.md](CHANGELOG.md) | releases and test log |
+
+## FAQ
+
+**Why only Debian? What about Armbian, CoreELEC, LibreELEC?**
+Debian works today with this kernel. Armbian support would be contributed to Armbian's own build
+system as a community board rather than published here under their name. CoreELEC is built on
+Amlogic's vendor kernel, not mainline, and LibreELEC (mainline) needs hardware video decoding,
+which doesn't work yet.
+
+**Why must the active slot be `_b`?**
+Android has two copies of its boot partition, `boot_a` and `boot_b`, and runs from one of them
+(the "active slot"). Linux is installed into the **unused** one so Android stays intact as a fallback.
+This release always uses `boot_a`, so Android must be running from `_b`, which is how the tested
+units are. Boxes running from `_a` are refused by the installer instead of overwriting the slot
+Android needs. Support for `_a` boxes (using `boot_b` for Linux) is planned.
+
+**Can I just flash files with fastboot?**
+No. The boot settings (`env`) are different on every unit and hold its unlock state; they must be
+changed in place on the box, with read-back verification. That's what the installer does.
 
 ## Sources and credits
 
 - Kernel: [themayankraut/linux-amlogic-sc2](https://github.com/themayankraut/linux-amlogic-sc2),
   branch `sc2-v7.3.9` (mainline Linux 7.3.9 + the SC2/JMSC200A series); patch series and changelog:
   [themayankraut/linux-amlogic-sc2-patches](https://github.com/themayankraut/linux-amlogic-sc2-patches).
-  Each image names the exact kernel commit it was built from.
+  Each release names the exact kernel commit it was built from.
 - The kernel builds on the work of the upstream Linux and Amlogic communities (BayLibre, Amlogic,
   the linux-amlogic maintainers) and on Realtek's GPL drivers; see the patches repository for the
   full credits.
-- Root filesystem: Debian packages from the Debian project, under their own licences.
+- Root filesystem: Debian packages from the Debian project, under their own licences. The
+  initramfs contains BusyBox from Debian's `busybox-static` package (GPL-2.0).
 
 ## Tool use
 
@@ -128,6 +154,6 @@ it.
 
 ## Licence
 
-Scripts and documentation in this repository: GPL-2.0 (see LICENSE). The images contain the Linux
-kernel (GPL-2.0) and Debian packages under their own licences; the kernel source is published in the
-repositories above.
+Scripts, tools and documentation in this repository: GPL-2.0 (see LICENSE). The release images
+contain the Linux kernel (GPL-2.0) and Debian packages under their own licences; the kernel source
+is published in the repositories above.

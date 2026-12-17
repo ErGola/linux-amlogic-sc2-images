@@ -1,40 +1,37 @@
 # Wi-Fi and Bluetooth firmware
 
-> **DRAFT.**
-
-The JMSC200A's Wi-Fi/Bluetooth chip, a Realtek RTL8822ES, runs firmware supplied by Realtek. The
-Linux driver loads these files:
+The JMSC200A's Wi-Fi/Bluetooth chip, a Realtek RTL8822ES, runs firmware supplied by Realtek. Linux
+loads these files:
 
 | File | For |
 |---|---|
 | `/lib/firmware/rtw88/rtw8822e_fw.bin` | Wi-Fi |
-| `/lib/firmware/rtw88/rtw8822e_wow_fw.bin` | Wi-Fi (wake-on-WLAN) |
+| `/lib/firmware/rtw88/rtw8822e_wow_fw.bin` | Wi-Fi wake-on-WLAN (not present on all units) |
 | `/lib/firmware/rtl_bt/rtl8822es_fw.bin` | Bluetooth |
 | `/lib/firmware/rtl_bt/rtl8822es_config.bin` | Bluetooth (UART settings) |
 
-These files are **not yet in linux-firmware**, and their licence does not clearly allow this
-project to redistribute them. They are therefore **not included** in the images or the release
-downloads.
+They are **not yet in linux-firmware**, and their licence does not clearly allow this project to
+redistribute them, so they are **not included** in the release.
 
-## Current state
+## How your box gets them
 
-Realtek has been asked to add the RTL8822E firmware to linux-firmware. Once that happens, the
-images will include it through Debian's normal firmware package and this page will be removed.
+Your box's own Android already contains this firmware: the Bluetooth files in its vendor partition,
+the Wi-Fi firmware inside Realtek's Android Wi-Fi driver (`/vendor/lib/modules/8822es.ko`). During
+stage 1 the installer:
 
-## Until then
+- copies the Bluetooth files from `/vendor/firmware`;
+- extracts the Wi-Fi firmware from the driver with `jmsc200a-fw` (a small tool that reads the
+  driver's symbol table and copies the firmware array the driver itself would load);
+- stores them on the box only (on `cache`, from where the first start of Linux installs them).
 
-- Use Ethernet. Everything except Wi-Fi and Bluetooth works without these files.
+The files never leave your box: they are not copied to the PC and not stored in the backup. If a file
+is missing, the installation continues and says so; Wi-Fi or Bluetooth then stay off and everything
+else works (use Ethernet).
 
-Your box's own Android system already contains this firmware: the Bluetooth files as files in its
-vendor partition, the Wi-Fi firmware inside Realtek's Android Wi-Fi driver. During stage 1 the
-installer takes them from **your own unit** and installs them on that unit only *(to build)*:
+Different Android firmware versions carry different firmware versions (seen: v1.10 on Android
+24.2.15). The driver works with the versions seen so far.
 
-- the files are read from Android, checked (size, header, version) and copied into the Linux
-  system; they are never uploaded or shared, and not stored in the backup on your PC;
-- if a file is missing or does not pass the check, the installation continues without it and
-  tells you so; Wi-Fi/Bluetooth then stay off and everything else works (use Ethernet);
-- the files stay in place across updates. Once Realtek's firmware is in Debian's firmware package,
-  that package takes over.
+Once Realtek's firmware is in Debian's firmware package, that package takes over and this page will
+be removed.
 
-Do not share these files with others or post them online: they are Realtek's and come with your
-box.
+Do not share these files or post them online: they are Realtek's and come with your box.

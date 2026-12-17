@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Build the installable release archive jmsc200a-linux-VERSION.zip.
+#   build-release.sh VERSION KERNEL_DIR WORK_DIR OUT_DIR
+#     KERNEL_DIR: Image.gz, fire.dtb, modules-<release>.tar.gz built from
+#                 github.com/themayankraut/linux-amlogic-sc2 (see BUILDING.md)
+#     WORK_DIR:   scratch space on a Linux filesystem (needs ~6 GB)
+#     OUT_DIR:    where the zip and its .sha256 are written
+# Steps: static arm64 tools -> boot-ml.img (kernel + initramfs) -> Debian root
+# filesystems -> stage-2 payload -> rescue.img (ext4 for the cache partition)
+# -> zip with installer, box scripts, images and SHA256SUMS.
+set -euo pipefail
+VER=$1; K=$(readlink -f "$2"); W=$3; OUT=$4
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+log() { echo "[release $(date +%H:%M:%S)] $*"; }
+[ "$(id -u)" = 0 ] || { echo "run as root (loop mounts, chroot)"; exit 1; }
+case "$VER" in *[!0-9A-Za-z.-]*|'') echo "bad version"; exit 1 ;; esac
+for f in Image.gz fire.dtb; do [ -f "$K/$f" ] || { echo "missing $K/$f"; exit 1; }; done
+mkdir -p "$W" "$OUT"
+W=$(readlink -f "$W"); OUT=$(readlink -f "$OUT")
+T=$W/tools
+rm -rf "$T"; mkdir -p "$T"
+
+# work on a copy of the repository with Unix line endings (a Windows checkout
+# may have CRLF in the scripts that end up on the box)
+REPO=$W/src
+rm -rf "$REPO"; mkdir -p "$REPO"
+( cd "$SRC" && tar --exclude=.git -cf - . ) | tar -C "$REPO" -xf -
+find "$REPO" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.conf' -o -name '*.c' \
+	-o -name '*.py' -o -name init -o -name MODES -o -name modules.order \) -exec sed -i 's/\r$//' {} +
+
+log "static arm64 tools"
+CC=aarch64-linux-gnu-gcc
+CF="-O2 -static -s -Wall -Wextra -Werror -std=gnu11"
+$CC $CF -o "$T/jmsc200a-env" "$REPO/tools/jmsc200a-env/jmsc200a-env.c"
+$CC $CF -o "$T/jmsc200a-fw" "$REPO/tools/jmsc200a-fw.c"
+$CC $CF -o "$T/jmsc200a-subvol" "$REPO/tools/jmsc200a-subvol/jmsc200a-subvol.c"
+
+log "boot-ml.img (mainline kernel + initramfs)"
+IR=$W/initramfs
+rm -rf "$IR"; cp -a "$REPO/tools/initramfs/mainline" "$IR"
+install -m 755 "$T/jmsc200a-subvol" "$IR/bin/jmsc200a-subvol"
+sed -i 's/\r$//' "$IR/init" "$IR/MODES"
+python3 "$REPO/build/mkbootv2.py" cpio "$IR" "$W/initramfs.cpio.gz" >/dev/null
+python3 "$REPO/build/mkbootv2.py" image "$K/Image.gz" "$W/initramfs.cpio.gz" "$W/boot-ml.img"
+SZ=$(stat -c %s "$W/boot-ml.img")
+[ "$SZ" -le $((24 * 1024 * 1024)) ] || { echo "boot-ml.img larger than 24 MiB"; exit 1; }
+
+if [ "${REUSE_ROOTFS:-0}" = 1 ] && [ -d "$W/rootfs/main/usr" ] && [ -d "$W/rootfs/rescue/usr" ]; then
+	log "root filesystems: reusing $W/rootfs (REUSE_ROOTFS=1); refreshing our scripts"
+	bash "$REPO/build/refresh-scripts.sh" "$REPO" "$T" "$W/rootfs"
+else
+	log "root filesystems"
+	bash "$REPO/build/build-rootfs.sh" "$REPO" "$K" "$T" "$W/rootfs"
+fi
+
+log "stage-2 payload"
+P=$W/payload
+rm -rf "$P"; mkdir -p "$P"
+tar -C "$W/rootfs/main" --numeric-owner -czf "$P/main-rootfs.tar.gz" .
+cp "$W/boot-ml.img" "$K/fire.dtb" "$P/"
+cp "$K"/modules-*.tar.gz "$P/"
+ls -l "$P"
+
+log "rescue.img (ext4 for cache: rescue system in /debian + payload)"
+IMG=$W/rescue.img
+rm -f "$IMG"
+need=$(( $(du -sm "$W/rootfs/rescue" | cut -f1) + $(du -sm "$P" | cut -f1) + 160 ))
+[ $need -lt 1500 ] || { echo "rescue system + payload ($need MiB) do not fit the 1536 MiB cache"; exit 1; }
+fallocate -l 1450m "$IMG"
+mkfs.ext4 -F -q -L rescue -O ^orphan_file,^metadata_csum_seed "$IMG"
+MNT=$W/rmnt; mkdir -p "$MNT"
+mount -o loop "$IMG" "$MNT"
+trap 'umount "$MNT" 2>/dev/null || true' EXIT
+mkdir -p "$MNT/debian"
+rsync -aHAX --numeric-ids "$W/rootfs/rescue/" "$MNT/debian/"
+mkdir -p "$MNT/debian/var/lib/jmsc200a/payload"
+rsync -a --numeric-ids "$P/" "$MNT/debian/var/lib/jmsc200a/payload/"
+[ -x "$MNT/debian/sbin/init" ] || { echo "rescue root has no /sbin/init"; exit 1; }
+[ ! -e "$MNT/debian/root/.ssh/authorized_keys" ] || { echo "key in rescue root"; exit 1; }
+ls "$MNT/debian/var/lib/jmsc200a/payload" | grep -E 'rtw|rtl' && { echo "firmware in payload"; exit 1; }
+df -m "$MNT" | tail -1
+sync; umount "$MNT"; trap - EXIT
+e2fsck -fn "$IMG" >/dev/null
+
+log "release tree"
+NAME=jmsc200a-linux-$VER
+S=$W/$NAME
+rm -rf "$S"; mkdir -p "$S/box" "$S/images"
+cp "$W/boot-ml.img" "$K/fire.dtb" "$IMG" "$S/images/"
+install -m 755 "$T/jmsc200a-env" "$T/jmsc200a-fw" "$S/box/"
+for f in check backup stage1; do install -m 755 "$REPO/installer/box/$f.sh" "$S/box/$f.sh"; done
+install -m 755 "$REPO/rootfs/jmsc200a-restore-stock.sh" "$S/box/restore-stock.sh"
+cp "$REPO/installer/install.ps1" "$REPO/installer/install.bat" "$REPO/installer/install.sh" "$S/"
+chmod 755 "$S/install.sh"
+cp "$REPO/LICENSE" "$S/LICENSE.txt"
+sed "s/@VERSION@/$VER/g" "$REPO/installer/README.txt" > "$S/README.txt"
+echo "$VER" > "$S/VERSION"
+# text files the PC side reads: CRLF for Windows only where it matters
+for f in install.bat README.txt LICENSE.txt; do sed -i 's/\r$//; s/$/\r/' "$S/$f"; done
+for f in "$S"/box/*.sh "$S/install.sh" "$S/install.ps1"; do sed -i 's/\r$//' "$f"; done
+# what stage 1 checks on the box (flat layout in /data/local/tmp/jmsc200a)
+( cd "$S" && sha256sum box/jmsc200a-env box/jmsc200a-fw box/stage1.sh images/boot-ml.img \
+	images/fire.dtb images/rescue.img | sed 's#  [a-z]*/#  #' > box/STAGE1.SHA256SUMS )
+( cd "$S" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS )
+
+log "zip"
+rm -f "$OUT/$NAME.zip"
+( cd "$W" && zip -q -r -9 "$OUT/$NAME.zip" "$NAME" )
+( cd "$OUT" && sha256sum "$NAME.zip" > "$NAME.zip.sha256" )
+ls -l "$OUT/$NAME.zip"; cat "$OUT/$NAME.zip.sha256"
+log DONE

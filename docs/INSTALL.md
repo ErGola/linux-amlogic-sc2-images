@@ -1,124 +1,109 @@
 # Installing Linux on the JMSC200A
 
-> **DRAFT.** *(to build)* The PC installer (`install`), the automatic firmware extraction from
-> Android, and the user creation in stage 2. The box-side scripts (`installer/box/*.sh`,
-> `rootfs/*.sh`) exist and are being tested on the development unit.
-
 > [!WARNING]
 > **Flash at your own risk.** This can brick your box. The author is **not responsible** for any
 > bricked device or other loss; there is **no warranty**. Use only a box you own and can afford to
-> lose. Everything was tested on **one unit only, the author's personal JMSC200A**. Full warning:
-> [README](../README.md). By continuing, you accept these risks.
+> lose. Tested on the author's own JMSC200A units only. Full warning: [README](../README.md).
 
-Read this whole page before you start. Keep [RECOVERY.md](RECOVERY.md) open in another window.
+Read this page once completely before you start. Keep [RECOVERY.md](RECOVERY.md) at hand.
 
 ## What the installation does, in plain words
 
-- Android stays on the box, untouched, as the last fallback.
+- Android stays on the box, unmodified, as the last fallback.
 - Android's **user data (apps, logins, files in Android) is erased**: Linux lives in that space.
-  Everything else in Android stays.
 - Nothing that starts the box (bootloader, secure firmware, calibration data) is ever written.
-- Before anything is written, a full backup of the box goes to your PC.
-
-At any point **before step 5**, nothing on the box has changed yet and you can simply stop.
+- Before anything is written, a full backup of the box goes to your PC and is checked.
+- Until you type `I ACCEPT THE RISK`, nothing on the box is changed and you can simply stop.
 
 ## What you need
 
 | | |
 |---|---|
-| Box | Jio **JMSC200A**, already **unlocked and rooted** (not covered here). Other JMSx models are refused. |
-| PC | Windows 10/11 or Linux, with ~10 GB free disk space |
-| Tools on the PC | Android platform tools (`adb`) from developer.android.com |
-| Cable | USB cable for the box's USB port, or the box and PC on the same network (adb over Wi-Fi) |
-| Network for the box | Ethernet cable to your router (recommended: Wi-Fi needs firmware, see [FIRMWARE.md](FIRMWARE.md)) |
-| Power | The box's own power adapter. **Do not unplug the box during steps 5-7.** |
+| Box | Jio **JMSC200A**, already **unlocked and rooted** (adb as root, or `su`), active slot `_b` |
+| PC | Windows 10/11 or Linux, about 10 GB free disk space |
+| Cable | USB cable from the PC to the box's USB port (or the box on your network, see step 2) |
+| Network | Ethernet cable from the box to your router |
+| Power | the box's own power adapter. **Don't unplug the box during the installation** |
 | Time | 30-60 minutes |
 
-## Step 1: download and check the release
+## Step 1: download
 
-1. Download the latest release from the "Releases" page: `jmsc200a-linux-<version>.zip`.
-2. Unpack it into a folder with a short path, e.g. `C:\jmsc200a`.
-3. Check the download:
-   - Windows: `.\verify.ps1`
-   - Linux: `./verify.sh`
+1. From the [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases) page
+   download `jmsc200a-linux-<version>.zip`.
+2. Unpack the **whole** zip into a folder with a short path, e.g. `C:\jmsc200a` (Windows) or
+   `~/jmsc200a` (Linux).
 
-   It must print `ALL FILES OK`. **If not:** download again. Never install a release that fails this
-   check.
+The installer checks every file against `SHA256SUMS` before it starts and stops if anything is
+damaged.
 
-## Step 2: connect to the box
+## Step 2: allow the PC to talk to the box
 
-1. On the box, in Android: Settings → Developer options → USB debugging (or network debugging) on.
-2. On the PC: `adb devices`. The box must show as `device` (not `unauthorized`; if so, confirm the
-   prompt on the TV).
+In Android on the box:
+1. *Settings > Device Preferences > About*: select *Build* 7 times ("You are now a developer").
+2. *Settings > Device Preferences > Developer options*: turn on *USB debugging*.
+3. Connect the USB cable. When the TV asks "Allow USB debugging?", tick *Always allow from this
+   computer* and choose *OK*.
 
-## Step 3: check the box (read-only)
+Without a USB cable: turn on network debugging instead and type the box's IP address when the
+installer asks for it.
 
-```
-install --check
-```
+## Step 3: start the installer
 
-This only reads. It checks the model, the unlock state, root access, the Android version, the
-partition layout and the free space on the PC, and prints a table with **PASS / FAIL** per item.
+- **Windows:** double-click `install.bat`. If Windows SmartScreen warns, choose *More info > Run
+  anyway* (the scripts are plain text, you can read them).
+- **Linux:** open a terminal in the folder and run `./install.sh` (needs `adb`:
+  `sudo apt install adb`).
 
-**If any line says FAIL:** stop here. The message tells you why. Nothing has been changed.
+Choose **1) Install Linux**. The installer then goes through these steps on its own and tells you
+what it does. A log file `install-log-<date>.txt` is written in the folder.
 
-## Step 4: backup (read-only for the box)
+| Step | What happens | Changes the box? |
+|---|---|---|
+| Checking the downloaded files | every file against `SHA256SUMS` | no |
+| adb | if `adb` is missing (Windows), offers to download Google's platform tools | no |
+| Connecting / root access | finds the box, checks it's a JMSC200A and that root works | no |
+| Checking the box | model, unlock state, slot `_b`, partition sizes, boot settings, free space; one PASS/WARN/FAIL line each | no |
+| Backup | copies every partition except Android's user data (about 4 GB) to `backups\backup-<serial>-<date>`, then checks every file on the PC | no |
+| Your Linux account | user name, password, optional SSH key from this PC | no |
+| Confirmation | shows the warning again; you type `I ACCEPT THE RISK` | - |
+| Stage 1 (Android) | copies Linux to the box, writes `boot_a` and `cache`, adds the Linux boot chain to the boot settings, verifies everything, restarts the box | **yes** |
+| Stage 2 (rescue system) | runs by itself: erases Android's user data and creates the Linux file system there, restarts | **yes** |
+| First start | unpacks Debian, creates your account, starts Linux | **yes** |
 
-```
-install --backup
-```
+**If a check says FAIL:** stop. The message tells you why. Nothing has been changed.
 
-Copies every partition the installation could ever touch, plus the boot settings and the partition
-table, into `backup-<serial>-<date>` on your PC, and checks every file twice (on the box and on the
-PC). Takes 5-15 minutes.
+**Keep the backup folder** and copy it somewhere else too (USB stick, cloud). It is your way back to
+stock Android.
 
-**Copy this backup folder somewhere else as well** (USB stick, cloud). It is your way back to stock.
+## Step 4: wait
 
-**If it fails:** run it again. The installer will not continue without a complete, verified backup.
+After stage 1 the box restarts several times. The TV may stay black or show scrolling text for a
+while. It takes 5-20 minutes. **Don't unplug the box.**
 
-## Step 5: install, stage 1 (from Android)
+The installer looks for the box on your network as `jmsc200a.local`. When Linux is up it prints
+`INSTALLATION COMPLETE` and how to log in. When Linux has started, the TV shows a login screen with
+the box's IP address; you can type that address into the installer window too.
 
-```
-install --stage1
-```
+If Android starts again instead, the installation did not finish. The installer collects the box's
+logs into a `diagnostics-<date>.txt` file; see [RECOVERY.md](RECOVERY.md).
 
-This is the first step that changes the box. The installer shows the warning again and continues
-only if you type `I ACCEPT THE RISK`. It then:
-
-- Writes the rescue system to `cache` and the kernels to `boot_a`.
-- Adds the Linux boot chain to the box's own boot settings (both copies), reads them back and
-  compares them before continuing.
-- Reboots the box into the rescue system.
-
-The TV may stay dark for up to 2 minutes. The installer waits for the rescue system to report back.
-
-**If the box does not report back within 5 minutes:** unplug the box, wait 10 s, plug it in. The
-boot counter sends it to the rescue system again, and after further failures back to Android. Then
-see [RECOVERY.md](RECOVERY.md), case A.
-
-## Step 6: install, stage 2 (from the rescue system)
-
-Runs automatically after step 5:
-
-- Erases Android's user data space and creates the Linux file system (btrfs) there.
-- Unpacks the Debian system, sets the hostname, and creates your user (you choose the user name and
-  password when the installer asks).
-- Marks the new kernel as "good" only after the full system has started once.
-
-## Step 7: first start
-
-The box restarts into Linux. When the installer prints `INSTALLATION COMPLETE`, it also shows the
-box's IP address. Log in:
+## Step 5: log in
 
 ```
-ssh <your user>@<IP address>
+ssh <your user>@jmsc200a.local
 ```
 
-or with a USB keyboard and an HDMI screen.
+(or `ssh <your user>@<IP address>`), or log in on the TV with a USB keyboard. Your user can use
+`sudo` with the same password.
+
+First things to do:
+- Wi-Fi: `sudo nmtui` > *Activate a connection*.
+- Updates: `sudo apt update && sudo apt upgrade` (a snapshot is taken automatically first).
+- Change the host name if you have more than one box: `sudo hostnamectl hostname <name>`.
 
 ## After the installation
 
-- Updates: [UPDATES.md](UPDATES.md). Use `sudo apt upgrade` as on any Debian system; snapshots are
-  taken automatically.
-- Keep the backup folder from step 4.
-- To go back to Android: [RECOVERY.md](RECOVERY.md), "Returning to stock Android".
+- Updates, snapshots, rollback: [UPDATES.md](UPDATES.md).
+- Keep the backup folder.
+- Back to Android: run the installer again and choose **3) Return to stock Android**
+  ([RECOVERY.md](RECOVERY.md)).
