@@ -25,7 +25,22 @@ function Head([string]$m) { Say ""; Say "=== $m" "Cyan" }
 function Ok([string]$m) { Say "  OK  $m" "Green" }
 function Warn([string]$m) { Say "  !   $m" "Yellow" }
 function Die([string]$m) { Say ""; Say "STOPPED: $m" "Red"; Say "Nothing more was changed. The log is in $LogFile" "Red"; exit 1 }
-function Ask([string]$q) { $a = Read-Host $q; Add-Content -Path $LogFile -Value "$q -> $a" -Encoding UTF8; return $a }
+function Read-In([string]$q, [switch]$Secret) {
+	# keyboard normally; standard input when it is redirected (scripted installs)
+	if ([Console]::IsInputRedirected) {
+		Write-Host "$($q): " -NoNewline
+		$a = [Console]::In.ReadLine()
+		if ($null -eq $a) { Die "no more input" }
+		Write-Host $(if ($Secret) { "********" } else { $a })
+		return $a
+	}
+	if ($Secret) {
+		$ss = Read-Host $q -AsSecureString
+		return [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss))
+	}
+	return (Read-Host $q)
+}
+function Ask([string]$q) { $a = Read-In $q; Add-Content -Path $LogFile -Value "$q -> $a" -Encoding UTF8; return $a }
 function YesNo([string]$q) { while ($true) { $a = (Ask "$q [y/n]").Trim().ToLower(); if ($a -in "y", "yes") { return $true }; if ($a -in "n", "no") { return $false } } }
 
 function Show-Warning {
@@ -89,7 +104,8 @@ function Adb {
 	# runs adb for the selected box, returns the output lines as strings
 	$a = @()
 	if ($script:Serial) { $a += "-s", $script:Serial }
-	$a += $args
+	# adb shell must never read the installer's input (it would eat the answers)
+	if ($args.Count -gt 0 -and $args[0] -eq "shell") { $a += "shell", "-n"; $a += $args[1..($args.Count - 1)] } else { $a += $args }
 	$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 	$out = & $script:Adb @a 2>&1 | ForEach-Object { "$_" }
 	$script:AdbRc = $LASTEXITCODE
@@ -162,7 +178,7 @@ function Invoke-Root([string]$Script, [switch]$Quiet) {
 		"jar" { $cmd = "CLASSPATH=/data/local/tmp/jmsc200a-root.jar /system/bin/app_process / RootShell2 -c 'sh $D/_run.sh'" }
 	}
 	$a = @(); if ($script:Serial) { $a += "-s", $script:Serial }
-	$a += "shell", $cmd
+	$a += "shell", "-n", $cmd
 	$all = New-Object System.Collections.Generic.List[string]
 	$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 	& $script:Adb @a 2>&1 | ForEach-Object {
@@ -259,10 +275,8 @@ function Step-Account {
 		break
 	}
 	while ($true) {
-		$p1 = Read-Host "  Password (at least 8 characters)" -AsSecureString
-		$p2 = Read-Host "  Password again" -AsSecureString
-		$s1 = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p1))
-		$s2 = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($p2))
+		$s1 = Read-In "  Password (at least 8 characters)" -Secret
+		$s2 = Read-In "  Password again" -Secret
 		if ($s1 -ne $s2) { Warn "the two passwords differ"; continue }
 		if ($s1.Length -lt 8) { Warn "too short"; continue }
 		if ($s1 -match "[`r`n]") { Warn "no line breaks"; continue }
@@ -324,12 +338,32 @@ function Step-Stage1 {
 	$script:Pass = $null
 
 	Head "Installing, stage 1 (from Android)"
-	$out = Invoke-Root "chmod 755 $D/jmsc200a-env $D/jmsc200a-fw; sh $D/stage1.sh"
-	if (-not ($out -match '^STAGE1 RESULT: OK')) {
-		Invoke-Root "rm -f $D/install-password" -Quiet | Out-Null
-		Die "stage 1 stopped (see the ABORT line). The box was not restarted."
+	# Stage 1 runs detached on the box and writes its own log; the PC follows
+	# the log over plain adb, so a root helper that loses its output (or the
+	# box restarting at the end) cannot hide what happened.
+	Invoke-Root "cd $D && chmod 755 jmsc200a-env jmsc200a-fw && rm -f stage1.log && : > stage1.log && chmod 644 stage1.log && (setsid sh $D/stage1.sh > $D/stage1.log 2>&1 < /dev/null &) && echo STAGE1-STARTED" -Quiet | Out-Null
+	$seen = 0; $result = ""; $t0 = Get-Date; $gone = 0
+	while (((Get-Date) - $t0).TotalMinutes -lt 20) {
+		$log = @(Adb shell "cat $D/stage1.log 2>/dev/null")
+		if ($script:AdbRc -ne 0) { $gone++; if ($gone -ge 3) { break }; Start-Sleep -Seconds 2; continue }
+		$gone = 0
+		for ($i = $seen; $i -lt $log.Count; $i++) {
+			$l = $log[$i]; Add-Content -Path $LogFile -Value "  | $l" -Encoding UTF8
+			$col = "Gray"; if ($l -match 'ABORT|FAILED') { $col = "Red" } elseif ($l -match 'NOTE') { $col = "Yellow" } elseif ($l -match '^==') { $col = "Green" }
+			Write-Host "  | $l" -ForegroundColor $col
+			if ($l -match '^STAGE1 RESULT: (OK|FAILED)') { $result = $Matches[1] }
+		}
+		$seen = $log.Count
+		if ($result) { break }
+		Start-Sleep -Seconds 1
 	}
-	Ok "stage 1 complete; the box is restarting"
+	if ($result -eq "FAILED") {
+		Invoke-Root "rm -f $D/install-password" -Quiet | Out-Null
+		Die "stage 1 stopped (see the ABORT line). The box was not restarted; its boot settings are unchanged."
+	}
+	if ($result -eq "OK") { Ok "stage 1 complete; the box is restarting"; return }
+	Warn "the box stopped answering before stage 1 reported its result (it probably restarted)."
+	Warn "Waiting to see whether Linux or Android comes up..."
 }
 
 function Test-Port([string]$h, [int]$port) {
@@ -374,11 +408,13 @@ function Wait-Linux {
 			}
 		}
 		for ($i = 0; $i -lt 10; $i++) {
-			while ([Console]::KeyAvailable) {
-				$k = [Console]::ReadKey($true)
-				if ($k.Key -eq "Enter") { if ($buf -match '^\d{1,3}(\.\d{1,3}){3}$') { $hostTyped = $buf; Say "  trying $buf" }; $buf = "" }
-				elseif ($k.KeyChar -match '[0-9.]') { $buf += $k.KeyChar }
-			}
+			try {
+				while ([Console]::KeyAvailable) {
+					$k = [Console]::ReadKey($true)
+					if ($k.Key -eq "Enter") { if ($buf -match '^\d{1,3}(\.\d{1,3}){3}$') { $hostTyped = $buf; Say "  trying $buf" }; $buf = "" }
+					elseif ($k.KeyChar -match '[0-9.]') { $buf += $k.KeyChar }
+				}
+			} catch { }   # no console input (redirected): just keep waiting
 			Start-Sleep -Milliseconds 500
 		}
 	}

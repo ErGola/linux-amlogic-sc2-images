@@ -21,6 +21,28 @@ cd $D || { echo "STAGE1 ABORT: no $D"; exit 1; }
 fail() { echo "STAGE1 ABORT: $*"; echo "STAGE1 RESULT: FAILED"; exit 1; }
 step() { echo "== $*"; }
 
+# Partition table for the mainline kernel (blkdevparts=), from the running
+# kernel's own partition list (Android's command line does not carry it).
+# Linux may write only cache, env, misc, boot_a, metadata and userdata.
+mk_blkdevparts() {
+	out=""; cnt=0
+	for line in $(for d in /sys/block/mmcblk0/*/partition; do
+			p=${d%/partition}; echo "$(cat "$d"):${p##*/}:$(cat "$p/start"):$(cat "$p/size")"
+		done | sort -n -t: -k1,1); do
+		IFS=: read -r num name st sz <<EOF
+$line
+EOF
+		cnt=$((cnt + 1))
+		[ "$num" = "$cnt" ] || return 1
+		case "$name" in cache|env|misc|boot_a|metadata|userdata) ro="" ;; *) ro=ro ;; esac
+		out="$out${out:+,}$((sz / 2))K@$((st / 2))K($name)$ro"
+	done
+	for need in "(cache)" "(env)" "(boot_a)" "(userdata)"; do
+		case "$out" in *"$need"*) ;; *) return 1 ;; esac
+	done
+	echo "blkdevparts=mmcblk0:$out"
+}
+
 step "box"
 [ "$(id -u)" = 0 ] || fail "not running as root"
 [ "$(getprop ro.product.model)" = JMSC200A ] || fail "not a JMSC200A"
@@ -135,12 +157,9 @@ sync
 echo "   verified"
 
 step "boot settings (env): add the Linux boot chain"
-ML=""
-for w in $(cat /proc/cmdline); do
-	case "$w" in blkdevparts=*) ML=$w ;; esac
-done
-[ -n "$ML" ] || fail "no blkdevparts=... in the Android kernel command line"
+ML=$(mk_blkdevparts) || fail "cannot read the partition table"
 printf '%s\n' "$ML" > ml_parts.txt
+echo "   partition table: $(echo "$ML" | tr ',' '\n' | wc -l) partitions"
 $E native $BN/env env-new.img ml_parts.txt --tries 3 || fail "cannot build the new env from this box's own env"
 $E check env-new.img | grep -q 'verdict: SAFE' || fail "generated env is not safe"
 $E check env-new.img | grep -q 'linux boot chain: present' || fail "generated env has no Linux chain"

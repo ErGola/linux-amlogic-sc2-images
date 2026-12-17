@@ -28,7 +28,8 @@ die() { say ""; say "STOPPED: $*"; say "The log is in $LOG"; exit 1; }
 ask() { printf '%s ' "$1" >&2; read -r REPLY; echo "$1 -> $REPLY" >> "$LOG"; }
 yesno() { while :; do ask "$1 [y/n]"; case "$REPLY" in y|Y|yes) return 0 ;; n|N|no) return 1 ;; esac; done; }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-adb_() { if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@"; else adb "$@"; fi; }
+# </dev/null: adb shell must never read the installer's input (it would eat the answers)
+adb_() { if [ -n "$SERIAL" ]; then adb -s "$SERIAL" "$@" </dev/null; else adb "$@" </dev/null; fi; }
 
 warning() {
 	cat <<'EOF' | tee -a "$LOG"
@@ -214,12 +215,27 @@ step_stage1() {
 	done
 	rm -rf "$t"
 	head_ "Installing, stage 1 (from Android)"
-	root "chmod 755 $D/jmsc200a-env $D/jmsc200a-fw; sh $D/stage1.sh"
-	if ! grep -q '^STAGE1 RESULT: OK' .last-run; then
+	# detached on the box with its own log, followed over plain adb (see install.ps1)
+	root "cd $D && chmod 755 jmsc200a-env jmsc200a-fw && rm -f stage1.log && : > stage1.log && chmod 644 stage1.log && (setsid sh $D/stage1.sh > $D/stage1.log 2>&1 < /dev/null &)" quiet
+	seen=0; result=""; gone=0; start=$(date +%s)
+	while [ $(( $(date +%s) - start )) -lt 1200 ]; do
+		if ! adb_ shell "cat $D/stage1.log 2>/dev/null" | tr -d '\r' > .stage1.log; then
+			gone=$((gone + 1)); [ $gone -ge 3 ] && break; sleep 2; continue
+		fi
+		gone=0
+		n=$(wc -l < .stage1.log)
+		[ "$n" -gt "$seen" ] && sed -n "$((seen + 1)),${n}p" .stage1.log | sed 's/^/  | /' | tee -a "$LOG"
+		seen=$n
+		result=$(sed -n 's/^STAGE1 RESULT: //p' .stage1.log)
+		[ -n "$result" ] && break
+		sleep 1
+	done
+	if [ "$result" = FAILED ]; then
 		root "rm -f $D/install-password" quiet
-		die "stage 1 stopped (see the ABORT line). The box was not restarted."
+		die "stage 1 stopped (see the ABORT line). The box was not restarted; its boot settings are unchanged."
 	fi
-	ok "stage 1 complete; the box is restarting"
+	if [ "$result" = OK ]; then ok "stage 1 complete; the box is restarting"; return; fi
+	warn "the box stopped answering before stage 1 reported its result (it probably restarted)."
 }
 
 port22() { # host -> 0 if TCP 22 answers

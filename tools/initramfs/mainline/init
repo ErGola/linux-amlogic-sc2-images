@@ -57,7 +57,8 @@ provision_user() {
   esac
   [ ${#uname} -le 32 ] || { k "provision: user name too long"; return 1; }
   [ ${#hsh} -ge 20 ] && [ ${#hsh} -le 256 ] || { k "provision: bad password hash length"; return 1; }
-  printf '%s\n' "$hsh" | grep -q '^[$][56y][$][A-Za-z0-9./]*$' || { k "provision: bad password hash"; return 1; }
+  # crypt(3) hash: $6$salt$hash (SHA-512) or $y$params$salt$hash (yescrypt)
+  printf '%s\n' "$hsh" | grep -q '^[$][56y][$][A-Za-z0-9./$]*$' || { k "provision: bad password hash"; return 1; }
   if grep -q "^$uname:" "$R/etc/passwd"; then
     k "provision: user $uname already exists"; return 0
   fi

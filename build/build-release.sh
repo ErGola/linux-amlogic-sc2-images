@@ -60,10 +60,18 @@ for m in $(cat "$IR/lib/modules/modules.order"); do
 	install -m 644 "$f" "$IR/lib/modules/$m"
 done
 dpkg-deb -x "$(ls "$W"/rootfs/busybox-static_*.deb | head -n 1)" "$W/bbox"
-BB=$(find "$W/bbox" -type f -name busybox | head -n 1)
-[ -n "$BB" ] || { echo "no busybox in the busybox-static package"; exit 1; }
+BB=""
+for c in "$W/bbox/usr/bin/busybox" "$W/bbox/bin/busybox"; do [ -f "$c" ] && [ ! -L "$c" ] && BB=$c && break; done
+[ -n "$BB" ] || { echo "no busybox binary in the busybox-static package"; exit 1; }
 install -m 755 "$BB" "$IR/bin/busybox"
 install -m 755 "$T/jmsc200a-subvol" "$IR/bin/jmsc200a-subvol"
+# the initramfs is useless without these: check before building the image
+for b in "$IR/bin/busybox" "$IR/bin/jmsc200a-subvol"; do
+	file -b "$b" | grep -q 'ELF 64-bit LSB executable, ARM aarch64.*statically linked' ||
+		{ echo "$b is not a static arm64 executable: $(file -b "$b")"; exit 1; }
+done
+head -n 1 "$IR/init" | grep -q '^#!/bin/busybox sh' || { echo "init has no busybox shebang"; exit 1; }
+bash "$REPO/build/test-provision.sh" "$IR/init" "$IR/bin/busybox" "$W/rootfs/main"
 python3 "$REPO/build/mkbootv2.py" cpio "$IR" "$W/initramfs.cpio.gz" >/dev/null
 python3 "$REPO/build/mkbootv2.py" image "$K/Image.gz" "$W/initramfs.cpio.gz" "$W/boot-ml.img"
 SZ=$(stat -c %s "$W/boot-ml.img")

@@ -10,6 +10,28 @@ ENVTOOL=$D/jmsc200a-env
 BN=/dev/block/by-name
 fails=0
 
+# Partition table for the mainline kernel (blkdevparts=), from the running
+# kernel's own partition list (Android's command line does not carry it).
+# Linux may write only cache, env, misc, boot_a, metadata and userdata.
+mk_blkdevparts() {
+	out=""; cnt=0
+	for line in $(for d in /sys/block/mmcblk0/*/partition; do
+			p=${d%/partition}; echo "$(cat "$d"):${p##*/}:$(cat "$p/start"):$(cat "$p/size")"
+		done | sort -n -t: -k1,1); do
+		IFS=: read -r num name st sz <<EOF
+$line
+EOF
+		cnt=$((cnt + 1))
+		[ "$num" = "$cnt" ] || return 1
+		case "$name" in cache|env|misc|boot_a|metadata|userdata) ro="" ;; *) ro=ro ;; esac
+		out="$out${out:+,}$((sz / 2))K@$((st / 2))K($name)$ro"
+	done
+	for need in "(cache)" "(env)" "(boot_a)" "(userdata)"; do
+		case "$out" in *"$need"*) ;; *) return 1 ;; esac
+	done
+	echo "blkdevparts=mmcblk0:$out"
+}
+
 say() { echo "$1 $2"; [ "$1" = FAIL ] && fails=$((fails + 1)); return 0; }
 
 # 1. root
@@ -51,6 +73,11 @@ part boot_a 67108864
 part boot_b 67108864
 part cache 1610612736
 part userdata ""
+if ML=$(mk_blkdevparts); then
+	say PASS "partition table: $(echo "$ML" | tr ',' '\n' | wc -l) partitions readable"
+else
+	say FAIL "partition table: cannot read it from /sys/block/mmcblk0"
+fi
 [ -e /dev/block/mmcblk0 ] && say INFO "eMMC: $(blockdev --getsize64 /dev/block/mmcblk0) bytes"
 
 # 7. boot settings (env): CRC of both copies, unlock state
