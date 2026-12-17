@@ -106,6 +106,7 @@ the details. If that fails, everything else still works (use Ethernet).
 | [docs/UPDATES.md](docs/UPDATES.md) | system and kernel updates, snapshots, rollback |
 | [docs/DESIGN.md](docs/DESIGN.md) | partition layout and boot chain in detail |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Wi-Fi / Bluetooth firmware |
+| [RELEASE.md](RELEASE.md) | draft release notes and initial test log (not released yet) |
 
 ## Sources and credits
 
