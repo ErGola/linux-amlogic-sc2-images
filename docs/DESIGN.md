@@ -29,7 +29,7 @@ has to be built at installation, except the Wi-Fi/Bluetooth firmware (see FIRMWA
 
 The U-Boot `env` gets `bootcmd = run linux_boot; run storeboot`. `linux_boot` keeps a counter
 `linux_tries`; `jmsc200a-boot-ok.service` resets it to 0 once the main system has started
-completely. As implemented in `tools/mknative_env.py` and, byte-identical, in
+completely. As implemented in `tools/env-reference/mknative_env.py` and, byte-identical, in
 `jmsc200a-env native` (which the installer runs on the box):
 
 | `linux_tries` at power-on | sets | kernel | system |

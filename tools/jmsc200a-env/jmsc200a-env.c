@@ -20,7 +20,7 @@
  *   jmsc200a-env native DEV OUT ML_PARTS_FILE [--tries N]
  *                                    build OUT from the unit's own live env: adds the
  *                                    native Linux boot chain (same variables as
- *                                    tools/mknative_env.py); ML_PARTS_FILE holds one line
+ *                                    tools/env-reference/mknative_env.py); ML_PARTS_FILE holds one line
  *                                    "blkdevparts=..." (from the unit's Android cmdline)
  *
  * Exit codes: 0 ok, 1 not safe / not found / mismatch, 2 usage or I/O error.
@@ -566,7 +566,7 @@ out:
 	return rc;
 }
 
-/* Native boot chain: must match tools/mknative_env.py exactly. */
+/* Native boot chain: must match tools/env-reference/mknative_env.py exactly. */
 #define ML_READ_SIZE	0x1800000
 #define ML_DTB_OFF	0x3000000
 /*

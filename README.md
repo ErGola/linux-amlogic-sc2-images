@@ -114,6 +114,19 @@ again (as Android), but **Linux and your files in `/home` are lost**. Keep copie
 | [docs/BUILDING.md](docs/BUILDING.md) | building the release yourself |
 | [CHANGELOG.md](CHANGELOG.md) | releases and test log |
 
+## Repository layout
+
+| Path | What |
+|---|---|
+| `installer/` | the PC installer (`install.bat`/`install.ps1` for Windows, `install.sh`) and the scripts it runs on the box in Android (`box/`) |
+| `rootfs/` | scripts and systemd units installed into Linux and the rescue system (snapshots, rollback, kernel updates, stage 2, restore) |
+| `tools/` | `jmsc200a-env` (boot settings), `jmsc200a-fw` (firmware extraction), `jmsc200a-subvol` (btrfs), the initramfs, and the env reference implementation |
+| `build/` | building the release zip from a kernel build (see [docs/BUILDING.md](docs/BUILDING.md)) |
+| `docs/` | user and design documentation |
+
+The repository holds source only. Kernel, Debian packages and BusyBox are fetched or built by
+`build/build-release.sh`; installable files are attached to the [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases).
+
 ## FAQ
 
 **Why only Debian? What about Armbian, CoreELEC, LibreELEC?**

@@ -10,6 +10,8 @@
 #
 #   build-rootfs.sh REPO_DIR KERNEL_DIR TOOLS_DIR OUT_DIR
 #     KERNEL_DIR holds modules-<release>.tar.gz
+# Also leaves OUT_DIR/busybox-static_*.deb (Debian's arm64 static BusyBox) for
+# the initramfs.
 #     TOOLS_DIR holds the static arm64 jmsc200a-env (build-release.sh builds it)
 set -euo pipefail
 REPO=$(readlink -f "$1"); K=$(readlink -f "$2"); T=$(readlink -f "$3"); OUT=$4
@@ -74,6 +76,10 @@ log "packages (common)"
 chroot_on "$B"
 chroot "$B" /usr/bin/env DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 apt-get update -q
 chroot "$B" /usr/bin/env DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 apt-get install -y -q $COMMON
+# BusyBox for the initramfs: Debian's static build of the same release
+rm -f "$B"/tmp/busybox-static_*.deb
+chroot "$B" /bin/sh -c 'cd /tmp && apt-get download -q busybox-static'
+mv "$B"/tmp/busybox-static_*.deb "$OUT/"
 mounts_off "$B"
 
 # ---------- common configuration ----------

@@ -22,8 +22,9 @@ Build the kernel from [linux-amlogic-sc2](https://github.com/themayankraut/linux
 | `fire.dtb` | `meson-sc2-s905x4-jio-jmsc200a.dtb` |
 | `modules-<release>.tar.gz` | `lib/modules/<release>` packed relative to `lib/modules` |
 
-The initramfs needs the btrfs module stack of the same build in
-`tools/initramfs/mainline/lib/modules` (see `modules.order` there).
+The initramfs takes the btrfs module stack listed in `tools/initramfs/mainline/modules.order`
+from that modules tar, and BusyBox from Debian's `busybox-static` package; no binaries are kept in
+this repository.
 
 ## Build
 

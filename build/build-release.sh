@@ -6,8 +6,8 @@
 #                 github.com/themayankraut/linux-amlogic-sc2 (see BUILDING.md)
 #     WORK_DIR:   scratch space on a Linux filesystem (needs ~6 GB)
 #     OUT_DIR:    where the zip and its .sha256 are written
-# Steps: static arm64 tools -> boot-ml.img (kernel + initramfs) -> Debian root
-# filesystems -> stage-2 payload -> rescue.img (ext4 for the cache partition)
+# Steps: static arm64 tools -> Debian root filesystems -> boot-ml.img (kernel +
+# initramfs) -> stage-2 payload -> rescue.img (ext4 for the cache partition)
 # -> zip with installer, box scripts, images and SHA256SUMS.
 set -euo pipefail
 VER=$1; K=$(readlink -f "$2"); W=$3; OUT=$4
@@ -36,16 +36,6 @@ $CC $CF -o "$T/jmsc200a-env" "$REPO/tools/jmsc200a-env/jmsc200a-env.c"
 $CC $CF -o "$T/jmsc200a-fw" "$REPO/tools/jmsc200a-fw.c"
 $CC $CF -o "$T/jmsc200a-subvol" "$REPO/tools/jmsc200a-subvol/jmsc200a-subvol.c"
 
-log "boot-ml.img (mainline kernel + initramfs)"
-IR=$W/initramfs
-rm -rf "$IR"; cp -a "$REPO/tools/initramfs/mainline" "$IR"
-install -m 755 "$T/jmsc200a-subvol" "$IR/bin/jmsc200a-subvol"
-sed -i 's/\r$//' "$IR/init" "$IR/MODES"
-python3 "$REPO/build/mkbootv2.py" cpio "$IR" "$W/initramfs.cpio.gz" >/dev/null
-python3 "$REPO/build/mkbootv2.py" image "$K/Image.gz" "$W/initramfs.cpio.gz" "$W/boot-ml.img"
-SZ=$(stat -c %s "$W/boot-ml.img")
-[ "$SZ" -le $((24 * 1024 * 1024)) ] || { echo "boot-ml.img larger than 24 MiB"; exit 1; }
-
 if [ "${REUSE_ROOTFS:-0}" = 1 ] && [ -d "$W/rootfs/main/usr" ] && [ -d "$W/rootfs/rescue/usr" ]; then
 	log "root filesystems: reusing $W/rootfs (REUSE_ROOTFS=1); refreshing our scripts"
 	bash "$REPO/build/refresh-scripts.sh" "$REPO" "$T" "$W/rootfs"
@@ -53,6 +43,31 @@ else
 	log "root filesystems"
 	bash "$REPO/build/build-rootfs.sh" "$REPO" "$K" "$T" "$W/rootfs"
 fi
+
+log "boot-ml.img (mainline kernel + initramfs)"
+# initramfs = init + MODES + modules.order from this repository, the btrfs
+# module stack from the kernel's modules tar, BusyBox from Debian, and
+# jmsc200a-subvol built above
+IR=$W/initramfs
+rm -rf "$IR" "$W/kmod" "$W/bbox"; mkdir -p "$IR/bin" "$IR/lib/modules" "$W/kmod" "$W/bbox"
+install -m 755 "$REPO/tools/initramfs/mainline/init" "$IR/init"
+cp "$REPO/tools/initramfs/mainline/MODES" "$IR/MODES"
+cp "$REPO/tools/initramfs/mainline/modules.order" "$IR/lib/modules/modules.order"
+tar -C "$W/kmod" -xzf "$(ls "$K"/modules-*.tar.gz | head -n 1)"
+for m in $(cat "$IR/lib/modules/modules.order"); do
+	f=$(find "$W/kmod" -name "$m" | head -n 1)
+	[ -n "$f" ] || { echo "module $m not in the kernel's modules tar"; exit 1; }
+	install -m 644 "$f" "$IR/lib/modules/$m"
+done
+dpkg-deb -x "$(ls "$W"/rootfs/busybox-static_*.deb | head -n 1)" "$W/bbox"
+BB=$(find "$W/bbox" -type f -name busybox | head -n 1)
+[ -n "$BB" ] || { echo "no busybox in the busybox-static package"; exit 1; }
+install -m 755 "$BB" "$IR/bin/busybox"
+install -m 755 "$T/jmsc200a-subvol" "$IR/bin/jmsc200a-subvol"
+python3 "$REPO/build/mkbootv2.py" cpio "$IR" "$W/initramfs.cpio.gz" >/dev/null
+python3 "$REPO/build/mkbootv2.py" image "$K/Image.gz" "$W/initramfs.cpio.gz" "$W/boot-ml.img"
+SZ=$(stat -c %s "$W/boot-ml.img")
+[ "$SZ" -le $((24 * 1024 * 1024)) ] || { echo "boot-ml.img larger than 24 MiB"; exit 1; }
 
 log "stage-2 payload"
 P=$W/payload

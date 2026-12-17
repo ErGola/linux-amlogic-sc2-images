@@ -1,3 +1,12 @@
 __pycache__/
 *.pyc
 *.pyo
+# build output and per-unit data: never commit
+*.img
+*.zip
+*.deb
+*.ko
+backups/
+install-log-*.txt
+diagnostics-*.txt
+platform-tools/

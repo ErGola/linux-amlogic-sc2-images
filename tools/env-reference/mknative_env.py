@@ -31,8 +31,8 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "jmsc200a-env"))
-import ubootenv as u  # noqa: E402  (tools/jmsc200a-env/ubootenv.py, unchanged from dev unit)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ubootenv as u  # noqa: E402  (ubootenv.py next to this file)
 
 READ_SIZE = 0x1800000          # fixed: covers boot_a images up to 24 MiB; 0x3080000+size < 0x5000000
 assert 0x3080000 + READ_SIZE < 0x5000000
