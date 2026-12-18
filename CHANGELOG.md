@@ -2,8 +2,11 @@
 
 ## 0.1.0-beta1 (pre-release)
 
-The published installer was built from `cf90b8e`. The GitHub tag points to the earlier
-`3df336e`. ZIP SHA-256: `6ed9019cda889912eaf48be5b21be7c2a4a0f6577d441ae525259200ad116e58`.
+The `v0.1.0-beta1` tag was corrected from `3df336e` to `cf90b8e`, the commit used to
+build the published installer. The release assets are unchanged. If you fetched the
+original tag, refresh it with `git fetch origin +refs/tags/v0.1.0-beta1:refs/tags/v0.1.0-beta1`.
+
+ZIP SHA-256: `6ed9019cda889912eaf48be5b21be7c2a4a0f6577d441ae525259200ad116e58`.
 
 First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer for Windows
 (`install.bat`) and Linux (`install.sh`).

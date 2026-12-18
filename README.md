@@ -34,8 +34,8 @@ See the [test log](CHANGELOG.md#test-log) for hardware coverage and outstanding 
 - [SHA-256 checksum](https://github.com/themayankraut/linux-amlogic-sc2-images/releases/download/v0.1.0-beta1/jmsc200a-linux-0.1.0-beta1.zip.sha256)
 
 GitHub's **Code → Download ZIP** and **Source code** archives contain build sources only.
-For beta1, the release tag predates the build. Use [commit `cf90b8e`](https://github.com/themayankraut/linux-amlogic-sc2-images/tree/cf90b8e036e21b2e4d3bce7cc4f5d75afd4c8bb5)
-for the installer source and the guides bundled in the ZIP.
+The [beta1 source tag](https://github.com/themayankraut/linux-amlogic-sc2-images/tree/v0.1.0-beta1)
+matches the installer source and guides bundled in the ZIP.
 
 The installer takes the Debian system from `images/rescue.img` and unpacks it onto
 internal storage. The ZIP also contains the kernel, modules, device tree and rescue system.
