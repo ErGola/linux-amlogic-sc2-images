@@ -12,8 +12,10 @@ Read this page once completely before you start. Keep [RECOVERY.md](RECOVERY.md)
 - Android stays on the box, unmodified, as the last fallback.
 - Android's **user data (apps, logins, files in Android) is erased**: Linux lives in that space.
 - Nothing that starts the box (bootloader, secure firmware, calibration data) is ever written.
-- Before anything is written, a full backup of the box goes to your PC and is checked.
-- Until you type `I ACCEPT THE RISK`, nothing on the box is changed and you can simply stop.
+- The installer verifies a partition backup on your PC **excluding Android user data**.
+  Save your personal files separately first.
+- The installer stages temporary files in Android. It waits for `I ACCEPT THE RISK`
+  before flashing partitions.
 
 ## What you need
 
@@ -28,13 +30,34 @@ Read this page once completely before you start. Keep [RECOVERY.md](RECOVERY.md)
 
 ## Step 1: download
 
-1. From the [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases) page
-   download `jmsc200a-linux-<version>.zip`.
-2. Unpack the **whole** zip into a folder with a short path, e.g. `C:\jmsc200a` (Windows) or
-   `~/jmsc200a` (Linux).
+From [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases), download
+the installer ZIP and its `.zip.sha256` file into the same folder. Skip GitHub's **Source code**
+archives: they do not include Debian.
 
-The installer checks every file against `SHA256SUMS` before it starts and stops if anything is
-damaged.
+**Debian 13 ARM64 is already inside `images/rescue.img` in the ZIP.** Rescue prepares the
+Linux filesystem; on the next boot the installer unpacks Debian and its kernel modules
+from the box's cache. No Debian mirror or ISO is needed during installation. Do not
+extract or flash the individual images yourself.
+
+Verify the download in that folder (replace the version below for other releases):
+
+**Windows PowerShell**
+
+```powershell
+$zip = 'jmsc200a-linux-0.1.0-beta1.zip'
+$expected = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'ZIP checksum mismatch' }
+```
+
+**Linux**
+
+```sh
+sha256sum -c jmsc200a-linux-0.1.0-beta1.zip.sha256
+```
+
+Stop if verification fails. Unpack the **whole** ZIP into a short path, e.g. `C:\jmsc200a`
+(Windows) or `~/jmsc200a` (Linux). The installer also checks the extracted files against
+`SHA256SUMS`. Keep the folder and your backup for recovery.
 
 ## Step 2: allow the PC to talk to the box
 
@@ -62,7 +85,7 @@ Check the **active slot** and **Linux target** printed by the installer:
 | Android active | Linux target | Hardware coverage |
 |---|---|---|
 | `_a` | `boot_b` | Offline tests only |
-| `_b` | `boot_a` | Previous installer tested on this layout |
+| `_b` | `boot_a` | Automatic selection tested through Debian login on V06 (Windows installer) |
 
 There is no slot switch to perform. If Android and the boot settings disagree,
 the installer stops. After an Android update, make a new backup rather than

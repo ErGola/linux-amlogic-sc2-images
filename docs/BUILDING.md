@@ -35,6 +35,12 @@ sudo build/build-release.sh VERSION KERNEL_DIR WORK_DIR OUT_DIR
 It builds the static arm64 tools (`jmsc200a-env`, `jmsc200a-fw`, `jmsc200a-subvol`), `boot-ml.img`
 (kernel + initramfs), the Debian 13 root filesystems with debootstrap (`build-rootfs.sh`), the
 stage-2 payload, `rescue.img` and finally `OUT_DIR/jmsc200a-linux-VERSION.zip` with `SHA256SUMS`.
+The main Debian filesystem is stored inside `images/rescue.img` at
+`/debian/var/lib/jmsc200a/payload/main-rootfs.tar.gz`, alongside the kernel modules.
+The mainline initramfs unpacks it into the `@` btrfs subvolume on first installation.
+The two release assets are the generated ZIP and its matching `.zip.sha256` file.
+The ZIP includes the offline guides. Never package an extracted test folder or device backups.
+
 `REUSE_ROOTFS=1` refreshes project scripts, tools, systemd units and login banners in
 the cached roots. Only use it with pristine build roots and the same kernel and modules.
 Rebuild from scratch after changing packages, kernel files or base configuration.

@@ -14,6 +14,8 @@ First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer 
   `I ACCEPT THE RISK`, unattended stage 2 and first start, waiting for Linux on the network,
   diagnostics, return to stock Android over SSH or adb.
 - Wi-Fi/Bluetooth firmware taken from each box's own Android at installation (`jmsc200a-fw`).
+- Bundle offline installation and recovery guides with the installer. Check that the
+  Debian system archive is present in the rescue image before packaging.
 - Boot ladder: current kernel x2, fallback kernel, rescue system (held once it has started), Android.
   The rescue system now runs the mainline fallback kernel; no vendor kernel or vendor module is
   used.
@@ -24,6 +26,7 @@ First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer 
   also tries IPv6.
 - Confirm boots after two minutes and multi-user startup. A fallback boot cannot approve
   a failed trial. Preserve pending repair if writing the previous kernel back fails.
+  Leave the boot counter unchanged if the cache cannot be mounted to check for a trial.
 - Detect the inactive boot partition automatically. Cross-check Android, both U-Boot
   copies and the backup before installation. Use the selected partition through recovery.
 
@@ -36,14 +39,27 @@ slot `_b`) on 2026-12-17 with the development build (vendor-kernel rescue). Offl
 release: env generator Python/C byte-identical, shell syntax and shellcheck, PowerShell parse.
 On December 18 the mainline-rescue installer reached Debian first boot on box 2 after a
 verified PC backup, but account provisioning failed. The fix passed an offline ARM64 test.
-**Still to do before publishing:** repeat the Windows installation through login and SSH,
-verify snapshots, rollback, trial promotion and fallback repair, and exercise stock restore
-with the current mainline rescue build.
+The Windows retest with `2e1cbeb` verified 33 backup images, selected `boot_a` and booted
+Debian through mainline rescue. The read-only `boot_b` matched its backup SHA-256. SSH key
+and password login, sudo and the Ethernet login banner passed. The updater refused an early
+update. Boot confirmation reset both environment copies at 124 seconds and created a daily
+snapshot. Rolling back a manual snapshot removed a new file in `/etc` and kept one in `/home`.
+Reinstalling the packaged kernel as a trial left it pending on attempt 1 until the timer
+promoted it at 124 seconds and cleared the marker.
+
+On a second trial of the same image, two early reboots selected the fallback at offset
+zero. Attempt 3 refused promotion at 125 seconds. Rescue restored the good kernel, verified
+both counter copies and restarted Debian at offset 24 MiB. The trial marker was gone;
+the restored kernel and active Android boot partition matched their expected SHA-256 hashes.
+The cache-mount failure regression passed with simulated mounts on x86-64 and the V06 box.
+
+**Still to do before publishing:** validate the rebuilt ZIP including the cache guard
+and exercise stock restore with the updated mainline rescue build.
 
 ### Known limitations
 
 - Only the `_b`-active layout has been used on hardware. Both slot directions have
-  offline coverage; the new automatic selection still needs an installation test.
+  offline coverage.
 - No hardware video decoding, HDMI audio, CEC or IR remote yet; CPU limited to 1512 MHz.
 - No automatic rollback after failed starts (rescue system + `jmsc200a-rollback` instead).
 - Tested on the author's units only.

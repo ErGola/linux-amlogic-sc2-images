@@ -9,6 +9,11 @@ any damage or loss; there is no warranty (LICENSE.txt, sections 11 and 12).
 Use only a box you own and can afford to lose. Installing ERASES Android's
 user data (apps, logins, files in Android).
 
+Debian 13 (trixie) ARM64 is included in images/rescue.img. The installer
+unpacks it automatically. No Debian ISO or separate OS download is needed.
+Do not flash individual images. Save Android files separately before starting:
+the verified partition backup excludes Android user data.
+
 What you need
 -------------
 - A Jio JMSC200A that is already unlocked and rooted (not covered here),
@@ -16,6 +21,7 @@ What you need
   boot partition automatically. Only active _b has been tested on hardware.
 - A Windows 10/11 or Linux PC, a USB cable (or the box on your network),
   about 10 GB free disk space on the PC.
+- Windows can download adb if missing. On Debian/Ubuntu: sudo apt install adb
 - An Ethernet cable from the box to your router (recommended).
 - 30-60 minutes. Do not unplug the box while it installs.
 
@@ -28,7 +34,7 @@ How to install
    Linux:   ./install.sh
 4. Choose "1) Install Linux" and follow the instructions. The installer:
    - checks the downloaded files and the box (nothing is changed),
-   - copies a full backup of the box to the "backups" folder (keep it!),
+   - verifies a partition backup in "backups" (keep it!),
    - asks for your Linux user name and password,
    - asks you to type I ACCEPT THE RISK,
    - installs and waits until Linux has started (5-20 minutes).
@@ -36,7 +42,7 @@ How to install
    or with a USB keyboard on the TV. Wi-Fi: sudo nmtui
 
 Back to Android: run the installer again and choose "3) Return to stock Android".
-Problems: docs/RECOVERY.md in the repository below, or option 4 (diagnostics).
+Problems: open docs/RECOVERY.md in this folder, or use option 4 (diagnostics).
 
 Documentation and source code:
   https://github.com/themayankraut/linux-amlogic-sc2-images

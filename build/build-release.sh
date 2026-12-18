@@ -106,6 +106,8 @@ mkdir -p "$MNT/debian"
 rsync -aHAX --numeric-ids "$W/rootfs/rescue/" "$MNT/debian/"
 mkdir -p "$MNT/debian/var/lib/jmsc200a/payload"
 rsync -a --numeric-ids "$P/" "$MNT/debian/var/lib/jmsc200a/payload/"
+[ -s "$MNT/debian/var/lib/jmsc200a/payload/main-rootfs.tar.gz" ] ||
+	{ echo "missing Debian installation payload"; exit 1; }
 [ -x "$MNT/debian/sbin/init" ] || { echo "rescue root has no /sbin/init"; exit 1; }
 [ ! -e "$MNT/debian/root/.ssh/authorized_keys" ] || { echo "key in rescue root"; exit 1; }
 for f in "$MNT/debian/var/lib/jmsc200a/payload/"*; do
@@ -126,6 +128,10 @@ install -m 755 "$REPO/rootfs/jmsc200a-restore-stock.sh" "$S/box/restore-stock.sh
 cp "$REPO/installer/install.ps1" "$REPO/installer/install.bat" "$REPO/installer/install.sh" "$S/"
 chmod 755 "$S/install.sh"
 cp "$REPO/LICENSE" "$S/LICENSE.txt"
+mkdir -p "$S/docs"
+cp "$REPO"/docs/{INSTALL,RECOVERY,UPDATES,FIRMWARE,DESIGN,BUILDING}.md "$S/docs/"
+sed 's|(LICENSE)|(LICENSE.txt)|g' "$REPO/README.md" > "$S/README.md"
+cp "$REPO/CHANGELOG.md" "$S/"
 sed "s/@VERSION@/$VER/g" "$REPO/installer/README.txt" > "$S/README.txt"
 echo "$VER" > "$S/VERSION"
 # text files the PC side reads: CRLF for Windows only where it matters

@@ -23,21 +23,30 @@ Not affiliated with, endorsed by or supported by Jio, Amlogic, Realtek or the De
 "Debian" is a registered trademark of Software in the Public Interest, Inc.; this is an unofficial,
 Debian-based system.
 
-**Release status:** 0.1.0-beta1 is undergoing hardware testing. The steps below apply to
-the packaged installer once published.
+**Release status:** 0.1.0-beta1 is in hardware testing. The installer ZIP is not published yet.
+
+## Where do I get Debian?
+
+**Debian 13 (trixie) ARM64 is included in the installer ZIP.** Once published, download
+`jmsc200a-linux-0.1.0-beta1.zip` from [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases).
+GitHub's **Code → Download ZIP** and **Source code** archives contain build sources only.
+
+The installer takes the Debian system from `images/rescue.img` and unpacks it onto
+internal storage. The ZIP also contains the kernel, modules, device tree and rescue system.
+You don't need a Debian ISO, a separate root filesystem download or a flashing tool.
+**Do not flash `rescue.img` directly.** It is not a whole-device image.
 
 ## Quick start
 
 1. Check that you have what's needed (next section).
-2. Download `jmsc200a-linux-<version>.zip` from the
-   [**Releases**](https://github.com/themayankraut/linux-amlogic-sc2-images/releases) page and
-   unpack it into a folder with a short path, e.g. `C:\jmsc200a`.
+2. [Verify the release ZIP](docs/INSTALL.md#step-1-download) against its `.zip.sha256`
+   file and unpack the whole ZIP into a short path, e.g. `C:\jmsc200a`.
 3. On the box, in Android: *Settings > Device Preferences > About*, tap *Build* 7 times, then
    *Developer options > USB debugging* on. Connect the box to the PC with a USB cable, and to your
    router with an Ethernet cable.
 4. **Windows:** double-click `install.bat`. **Linux:** run `./install.sh`.
 5. Choose **1) Install Linux** and follow the instructions. The installer checks everything first,
-   saves a full backup of the box on your PC, asks for your user name and password, and waits until
+   verifies a partition backup on your PC (**excludes Android user data**), asks for your user name and password, and waits until
    Linux has started.
 6. Log in: `ssh <your user>@jmsc200a.local`, or with a USB keyboard on the TV.
 
@@ -49,8 +58,8 @@ See [docs/INSTALL.md](docs/INSTALL.md) for the full guide.
   does not cover unlocking or rooting. The installer refuses other models and locked boxes.
 - Android must report a valid active slot (`_a` or `_b`) matching the boot settings.
   Only the `_b`-active layout has been tested on hardware.
-- A **Windows 10/11 or Linux PC** with about 10 GB free disk space. `adb` is downloaded by the
-  installer from Google if it is not installed.
+- A **Windows 10/11 or Linux PC** with about 10 GB free disk space. Windows offers to download
+  `adb` from Google if missing. On Linux, install `adb` first (`sudo apt install adb` on Debian/Ubuntu).
 - An **Ethernet** connection for the box (Wi-Fi works after installation, see below).
 - 30-60 minutes, and the box's own power adapter. Don't unplug the box during installation.
 
@@ -129,8 +138,8 @@ again (as Android), but **Linux and your files in `/home` are lost**. Keep copie
 | `build/` | building the release zip from a kernel build (see [docs/BUILDING.md](docs/BUILDING.md)) |
 | `docs/` | user and design documentation |
 
-The repository holds source only. Kernel, Debian packages and BusyBox are fetched or built by
-`build/build-release.sh`; installable files are attached to the [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases).
+The release builder takes a separately built kernel and uses `debootstrap` to assemble
+Debian from packages at build time. End users install the resulting ZIP.
 
 ## FAQ
 
