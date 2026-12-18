@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.1.0-beta1 (not released yet: final hardware test pending)
+## 0.1.0-beta1 (pre-release)
+
+The published installer was built from `cf90b8e`. The GitHub tag points to the earlier
+`3df336e`. ZIP SHA-256: `6ed9019cda889912eaf48be5b21be7c2a4a0f6577d441ae525259200ad116e58`.
 
 First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer for Windows
 (`install.bat`) and Linux (`install.sh`).
@@ -53,7 +56,7 @@ both counter copies and restarted Debian at offset 24 MiB. The trial marker was 
 the restored kernel and active Android boot partition matched their expected SHA-256 hashes.
 The cache-mount failure regression passed with simulated mounts on x86-64 and the V06 box.
 
-**Still to do before publishing:** validate the rebuilt ZIP including the cache guard
+**Remaining hardware checks:** validate the rebuilt ZIP including the cache guard
 and exercise stock restore with the updated mainline rescue build.
 
 ### Known limitations

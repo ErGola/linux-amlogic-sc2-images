@@ -23,13 +23,19 @@ Not affiliated with, endorsed by or supported by Jio, Amlogic, Realtek or the De
 "Debian" is a registered trademark of Software in the Public Interest, Inc.; this is an unofficial,
 Debian-based system.
 
-**Release status:** 0.1.0-beta1 is in hardware testing. The installer ZIP is not published yet.
+**[0.1.0-beta1 pre-release](https://github.com/themayankraut/linux-amlogic-sc2-images/releases/tag/v0.1.0-beta1)** is available for testing.
+See the [test log](CHANGELOG.md#test-log) for hardware coverage and outstanding checks.
 
 ## Where do I get Debian?
 
-**Debian 13 (trixie) ARM64 is included in the installer ZIP.** Once published, download
-`jmsc200a-linux-0.1.0-beta1.zip` from [Releases](https://github.com/themayankraut/linux-amlogic-sc2-images/releases).
+**Debian 13 (trixie) ARM64 is included in the installer ZIP.** Download both files:
+
+- [Installer ZIP (283 MB)](https://github.com/themayankraut/linux-amlogic-sc2-images/releases/download/v0.1.0-beta1/jmsc200a-linux-0.1.0-beta1.zip)
+- [SHA-256 checksum](https://github.com/themayankraut/linux-amlogic-sc2-images/releases/download/v0.1.0-beta1/jmsc200a-linux-0.1.0-beta1.zip.sha256)
+
 GitHub's **Code → Download ZIP** and **Source code** archives contain build sources only.
+For beta1, the release tag predates the build. Use [commit `cf90b8e`](https://github.com/themayankraut/linux-amlogic-sc2-images/tree/cf90b8e036e21b2e4d3bce7cc4f5d75afd4c8bb5)
+for the installer source and the guides bundled in the ZIP.
 
 The installer takes the Debian system from `images/rescue.img` and unpacks it onto
 internal storage. The ZIP also contains the kernel, modules, device tree and rescue system.
