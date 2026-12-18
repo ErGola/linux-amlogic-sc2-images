@@ -26,6 +26,11 @@ reject() {
 	[[ -f $d/kernel-trial && ! -e confirmed && ! -e env.log ]]
 	[[ $(cat "$d/good-kernel/boot-ml.img") == previous ]]
 }
+printf '#!/bin/sh\nexit 1\n' > bin/mount
+chmod +x bin/mount
+cp bin/mount bin/mountpoint
+reject 1
+cp bin/sync bin/mountpoint
 reject 3
 reject 4
 reject unknown

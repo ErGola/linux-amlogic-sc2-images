@@ -20,7 +20,12 @@ if [ -b /dev/cache ]; then
 			trap 'umount "$CACHE"' EXIT
 		fi
 	fi
-	if mountpoint -q "$CACHE" 2>/dev/null && [ -f "$D/kernel-trial" ]; then
+	# An unreadable cache cannot establish that no trial is pending.
+	if ! mountpoint -q "$CACHE" 2>/dev/null || [ ! -d "$D" ]; then
+		echo "jmsc200a-boot-ok: cannot check trial state; preserving boot counter"
+		exit 1
+	fi
+	if [ -f "$D/kernel-trial" ]; then
 		# U-Boot loads offset 0 on the third attempt. The bytes at
 		# 24 MiB still match the failed trial, not the running kernel.
 		if ! grep -Eq '(^| )linux_tries=[12]( |$)' /proc/cmdline; then
@@ -49,6 +54,9 @@ if [ -b /dev/cache ]; then
 		umount "$CACHE" || exit 1
 		trap - EXIT
 	fi
+else
+	echo "jmsc200a-boot-ok: cache device missing; preserving boot counter"
+	exit 1
 fi
 
 out=$($E set "$DEV" linux_tries 0 2>&1) || { echo "jmsc200a-boot-ok: FAILED: $out"; exit 1; }
