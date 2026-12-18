@@ -1,11 +1,11 @@
 #!/bin/sh
 # Rescue system: an unconfirmed trial kernel (jmsc200a-kernel install) did not
-# finish booting, so restore the good kernel to boot_a, clear the trial state,
+# finish booting, so restore the good kernel to the inactive boot partition, clear the trial state,
 # reset the boot counter and restart. Runs once at every rescue boot; does
 # nothing when no kernel update is pending.
 D=/var/lib/jmsc200a
 GOOD=$D/good-kernel/boot-ml.img
-BA=/dev/boot_a
+BA=/dev/jmsc200a-boot
 ENVTOOL=/usr/local/sbin/jmsc200a-env
 LOG=/var/log/jmsc200a-trial.log
 
@@ -15,6 +15,8 @@ log() { echo "jmsc200a-trial-repair: $*"; echo "$(date -u) $*" >> "$LOG" 2>/dev/
 
 log "trial kernel $(cat "$D/kernel-trial") was not confirmed; restoring the good kernel"
 if [ ! -b "$BA" ]; then log "no $BA; cannot restore"; exit 1; fi
+[ "$(readlink "$BA")" = "/dev/$("$ENVTOOL" inactive /dev/env)" ] ||
+	{ log "boot slot mismatch"; exit 1; }
 if [ ! -f "$GOOD" ]; then log "good kernel missing"; exit 1; fi
 if ! head -c 8 "$GOOD" | grep -q 'ANDROID!'; then log "good kernel has a bad header"; exit 1; fi
 sz=$(stat -c %s "$GOOD")

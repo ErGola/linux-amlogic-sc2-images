@@ -52,7 +52,7 @@ deb $MIRROR $SUITE main non-free-firmware
 deb $MIRROR $SUITE-updates main non-free-firmware
 deb http://security.debian.org/debian-security $SUITE-security main non-free-firmware
 EOF
-# kernels come only from this project (boot_a); Debian kernels cannot boot here
+# kernels come only from this project (the inactive boot partition); Debian kernels cannot boot here
 mkdir -p "$B/etc/apt/preferences.d"
 cat > "$B/etc/apt/preferences.d/jmsc200a-no-debian-kernel" <<'EOF'
 Package: linux-image-* linux-headers-* grub-* u-boot*

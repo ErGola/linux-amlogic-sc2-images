@@ -31,14 +31,14 @@ sudo jmsc200a-kernel install /path/to/boot-ml.img
 sudo reboot
 ```
 
-`install` checks the image, saves it on `cache` as a trial and writes it to `boot_a`. On the next
+`install` checks the image, saves it on `cache` as a trial and writes it to the inactive boot partition. On the next
 restart:
 
 1. the new kernel boots;
 2. after multi-user mode and at least two minutes of uptime on the trial kernel, it
    becomes the **good kernel** (copy on `cache`). Check with `sudo jmsc200a-kernel status`;
 3. if it does not, the next power-cycles use the fallback kernel and then the rescue system, which
-   puts the good kernel back into `boot_a`, resets the boot counter and restarts.
+   puts the good kernel back into that partition, resets the boot counter and restarts.
 
 So there is always a kernel known to work on your box.
 

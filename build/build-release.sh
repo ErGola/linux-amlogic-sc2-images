@@ -121,7 +121,7 @@ S=$W/$NAME
 rm -rf "$S"; mkdir -p "$S/box" "$S/images"
 cp "$W/boot-ml.img" "$K/fire.dtb" "$IMG" "$S/images/"
 install -m 755 "$T/jmsc200a-env" "$T/jmsc200a-fw" "$S/box/"
-for f in check backup stage1; do install -m 755 "$REPO/installer/box/$f.sh" "$S/box/$f.sh"; done
+for f in check backup stage1 slot; do install -m 755 "$REPO/installer/box/$f.sh" "$S/box/$f.sh"; done
 install -m 755 "$REPO/rootfs/jmsc200a-restore-stock.sh" "$S/box/restore-stock.sh"
 cp "$REPO/installer/install.ps1" "$REPO/installer/install.bat" "$REPO/installer/install.sh" "$S/"
 chmod 755 "$S/install.sh"
@@ -132,7 +132,7 @@ echo "$VER" > "$S/VERSION"
 for f in install.bat README.txt LICENSE.txt; do sed -i 's/\r$//; s/$/\r/' "$S/$f"; done
 for f in "$S"/box/*.sh "$S/install.sh" "$S/install.ps1"; do sed -i 's/\r$//' "$f"; done
 # what stage 1 checks on the box (flat layout in /data/local/tmp/jmsc200a)
-( cd "$S" && sha256sum box/jmsc200a-env box/jmsc200a-fw box/stage1.sh images/boot-ml.img \
+( cd "$S" && sha256sum box/jmsc200a-env box/jmsc200a-fw box/stage1.sh box/slot.sh images/boot-ml.img \
 	images/fire.dtb images/rescue.img | sed 's#  [a-z]*/#  #' > box/STAGE1.SHA256SUMS )
 ( cd "$S" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS )
 

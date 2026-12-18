@@ -10,27 +10,6 @@ ENVTOOL=$D/jmsc200a-env
 BN=/dev/block/by-name
 fails=0
 
-# Partition table for the mainline kernel (blkdevparts=), from the running
-# kernel's own partition list (Android's command line does not carry it).
-# Linux may write only cache, env, misc, boot_a, metadata and userdata.
-mk_blkdevparts() {
-	out=""; cnt=0
-	for line in $(for d in /sys/block/mmcblk0/*/partition; do
-			p=${d%/partition}; echo "$(cat "$d"):${p##*/}:$(cat "$p/start"):$(cat "$p/size")"
-		done | sort -n -t: -k1,1); do
-		IFS=: read -r num name st sz <<EOF
-$line
-EOF
-		cnt=$((cnt + 1))
-		[ "$num" = "$cnt" ] || return 1
-		case "$name" in cache|env|misc|boot_a|metadata|userdata) ro="" ;; *) ro=ro ;; esac
-		out="$out${out:+,}$((sz / 2))K@$((st / 2))K($name)$ro"
-	done
-	for need in "(cache)" "(env)" "(boot_a)" "(userdata)"; do
-		case "$out" in *"$need"*) ;; *) return 1 ;; esac
-	done
-	echo "blkdevparts=mmcblk0:$out"
-}
 
 say() { echo "$1 $2"; [ "$1" = FAIL ] && fails=$((fails + 1)); return 0; }
 
@@ -55,10 +34,13 @@ v=$(getprop ro.boot.verifiedbootstate)
 [ "$v" = orange ] && say PASS "verified boot state: orange (unlocked)" \
 	|| say FAIL "verified boot state: '$v' (must be orange = unlocked)"
 
-# 5. active slot must be _b: Linux uses the inactive boot_a
-s=$(getprop ro.boot.slot_suffix)
-[ "$s" = _b ] && say PASS "active slot: _b" \
-	|| say FAIL "active slot: '$s' (only _b is supported; boot_a must be unused)"
+# 5. Cross-check Android and both U-Boot copies.
+. "$D/slot.sh" || exit 1
+if detect_slot "$ENVTOOL"; then
+	say PASS "active slot: $ACTIVE; Linux target: $BOOT"
+else
+	say FAIL "unknown or inconsistent active slot, boot partitions or environment"
+fi
 
 # 6. partitions and sizes (bytes)
 part() { # name expected_bytes

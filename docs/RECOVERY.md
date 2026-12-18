@@ -70,7 +70,7 @@ Android came back during the installation, or the installer printed STOPPED.
 
 - **STOPPED before "Stage 1"**: nothing was changed. Fix what the message says and run the installer
   again.
-- **STOPPED in stage 1**: the box was not restarted. Stage 1 writes only `boot_a` (unused by Android)
+- **STOPPED in stage 1**: the box was not restarted. Stage 1 writes only the inactive boot partition
   and `cache`, and changes the boot settings only as its very last step after all checks. Run the
   installer again; it continues with your existing backup.
 - **Android came back after stage 1**: Android's user data was erased (by stage 2 or by Android
@@ -106,14 +106,15 @@ erases Linux and all its files. Copy off anything you want to keep first.
 Run the installer and choose **3) Return to stock Android**:
 1. Choose the backup folder from your installation. It is checked file by file first.
 2. Tell the installer where the box is:
-   - **in Linux**: it copies three files from the backup to the box over SSH and runs the restore
+   - **in Linux**: it copies the backup images and checksum list over SSH and runs the restore
      there (enter your Linux password when asked);
    - **in Android** (adb works): it does the same over adb.
 3. Type `I ACCEPT THE RISK`.
 
-The restore writes back the original boot settings (`env`) and `boot_a`, reads both back to verify
+The restore checks the backup serial and slot against the box. It writes back the original
+boot settings (`env`) and the inactive boot partition only, reads both back to verify
 them, and leaves Android recovery the command to wipe user data and cache. The box restarts, Android
 recovery wipes Linux and the rescue system, and Android starts as after a factory reset.
 
-By hand, from Linux, with the three backup files and their `SHA256SUMS` lines copied to a folder:
+By hand, from Linux, with `env.img`, `boot_a.img`, `boot_b.img`, `misc.img` and `SHA256SUMS` copied to a folder:
 `sudo jmsc200a-restore-stock <folder> --factory-reset`, then `sudo reboot`.

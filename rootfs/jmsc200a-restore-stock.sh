@@ -4,11 +4,11 @@
 # installer, and optionally factory-reset Android.
 #   jmsc200a-restore-stock BACKUP_DIR [--factory-reset]
 # Runs as root from Android (device paths /dev/block/by-name/*) or from the
-# main Linux system (device paths /dev/env, /dev/boot_a, /dev/misc).
+# main Linux or rescue system.
 #
 # Only the two partitions the installer changed that hold the boot chain are
-# written back: env (boot settings) and boot_a (the inactive Android slot that
-# now holds the Linux kernels). Stock Android itself (boot_b, super, vbmeta,
+# written back: env (boot settings) and the inactive Android boot partition
+# that holds the Linux kernels. Stock Android itself (active boot, super, vbmeta,
 # vendor_boot, ...) was never modified. The backup files are checked against
 # SHA256SUMS first and each partition is read back and compared.
 #
@@ -31,17 +31,46 @@ dev() {
 }
 
 echo "== verifying backup checksums"
-for f in env.img boot_a.img; do
+ENVDEV=$(dev env)
+[ -n "$ENVDEV" ] || { echo "missing env"; exit 1; }
+E=/usr/local/sbin/jmsc200a-env
+if [ -b /dev/block/by-name/env ]; then E=./jmsc200a-env; fi
+BOOT=$("$E" inactive "$ENVDEV") || { echo "cannot verify live slot"; exit 1; }
+case "$BOOT" in boot_a|boot_b) ;; *) exit 1 ;; esac
+if [ -b /dev/block/by-name/env ]; then
+	case "$(getprop ro.boot.slot_suffix):$BOOT" in
+	_a:boot_b|_b:boot_a) ;;
+	*) echo "Android and U-Boot slots disagree"; exit 1 ;;
+	esac
+else
+	[ "$(readlink /dev/jmsc200a-boot)" = "/dev/$BOOT" ] ||
+		{ echo "running Linux boot partition mismatch"; exit 1; }
+fi
+for f in env.img "$BOOT.img"; do
 	[ -f "$f" ] || { echo "missing $f in backup"; exit 1; }
 	grep " $f\$" SHA256SUMS | sha256sum -c - >/dev/null || { echo "checksum FAILED: $f"; exit 1; }
 	echo "   ok $f ($(stat -c %s "$f") bytes)"
 done
+[ "$("$E" inactive env.img)" = "$BOOT" ] || { echo "backup slot differs"; exit 1; }
+serial=$("$E" get "$ENVDEV" 'serial#')
+[ -n "$serial" ] && [ "$serial" = "$("$E" get env.img 'serial#')" ] ||
+	{ echo "backup belongs to a different box"; exit 1; }
+[ "$(stat -c %s env.img)" = 8388608 ] && [ "$(stat -c %s "$BOOT.img")" = 67108864 ] ||
+	{ echo "unexpected backup sizes"; exit 1; }
 if [ "$FR" = --factory-reset ]; then
 	[ -f misc.img ] || { echo "misc.img missing in backup"; exit 1; }
 	grep " misc.img\$" SHA256SUMS | sha256sum -c - >/dev/null || { echo "checksum FAILED: misc.img"; exit 1; }
 	echo "   ok misc.img"
 fi
 [ -z "$FR" ] || [ "$FR" = --factory-reset ] || { echo "unknown option: $FR"; exit 2; }
+for p in env "$BOOT" ${FR:+misc}; do
+	device=$(dev "$p")
+	[ -n "$device" ] && [ "$(blockdev --getsize64 "$device")" = "$(stat -c %s "$p.img")" ] ||
+		{ echo "missing or wrong size: $p"; exit 1; }
+done
+a=$(stat -Lc '%t:%T' "$(dev boot_a)") || exit 1
+b=$(stat -Lc '%t:%T' "$(dev boot_b)") || exit 1
+[ "$a" != "$b" ] || { echo "aliased boot devices"; exit 1; }
 
 restore() { # FILE PARTNAME
 	f=$1
@@ -57,9 +86,9 @@ restore() { # FILE PARTNAME
 	echo "   restored $2 ($dev, $sz bytes, sha256 ${h1%${h1#????????????}}...)"
 }
 
-echo "== restoring the boot settings and boot_a"
+echo "== restoring the boot settings and $BOOT"
 restore env.img env
-restore boot_a.img boot_a
+restore "$BOOT.img" "$BOOT"
 
 if [ "$FR" = --factory-reset ]; then
 	echo "== scheduling the Android factory reset (wipe userdata + cache)"

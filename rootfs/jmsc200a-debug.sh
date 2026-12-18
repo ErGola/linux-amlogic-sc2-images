@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Rescue-system diagnostics. Runs after multi-user.target: collects failed
 # units, network state and the boot journal into /var/log/jmsc200a-boot.log on
-# the (persistent) rescue filesystem, and copies it to boot_a +56 MiB, where it
+# the (persistent) rescue filesystem, and copies it to the inactive boot partition +56 MiB, where it
 # can also be read from Android (the PC installer's --diagnose does that).
 set -u
 LOG=/var/log/jmsc200a-boot.log
-BA=/dev/boot_a
+BA=/dev/jmsc200a-boot
 
 {
 	echo "== jmsc200a rescue diagnostics $(date)"

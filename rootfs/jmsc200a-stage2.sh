@@ -8,12 +8,12 @@
 #   jmsc200a-stage2 PAYLOAD_DIR [DRYRUN]
 # The mainline initramfs creates the subvolumes and unpacks the main system on
 # the next boot (fresh-install mode), reading the payload and the user files
-# left here on cache. This script also refreshes the mainline kernel in boot_a
-# from the payload, so boot_a and the payload never disagree.
+# left here on cache. This script also refreshes the mainline kernel in the inactive boot partition
+# from the payload, so the inactive boot partition and the payload never disagree.
 set -u
 E=/usr/local/sbin/jmsc200a-env
 UD=/dev/userdata
-BA=/dev/boot_a
+BA=/dev/jmsc200a-boot
 P=${1:?usage: jmsc200a-stage2 PAYLOAD_DIR [DRYRUN]}
 DRY=${2:-}
 D=/var/lib/jmsc200a
@@ -30,6 +30,7 @@ for f in main-rootfs.tar.gz boot-ml.img fire.dtb; do
 done
 ls -l "$P" | sed 's/^/  /'
 [ -x "$E" ] || fail "$E missing"
+[ -b "$BA" ] && [ "$(readlink "$BA")" = "/dev/$("$E" inactive /dev/env)" ] || fail "boot slot mismatch"
 [ -b "$UD" ] || fail "$UD missing"
 grep -q " $UD " /proc/mounts && fail "$UD is mounted"
 
@@ -73,7 +74,7 @@ sync
 
 [ -n "$DRY" ] && { echo "dry run: all checks passed"; exit 0; }
 
-echo "== boot_a: refresh the mainline kernel from the payload"
+echo "== the inactive boot partition: refresh the mainline kernel from the payload"
 MSZ=$(stat -c %s "$P/boot-ml.img")
 [ "$MSZ" -gt 4096 ] && [ "$MSZ" -le $((24 * 1024 * 1024)) ] || fail "bad boot-ml.img size"
 head -c 8 "$P/boot-ml.img" | grep -q 'ANDROID!' || fail "boot-ml.img is not an Android boot image"

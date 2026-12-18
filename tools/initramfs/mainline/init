@@ -5,12 +5,12 @@
 #  - mounts the root subvolume @ of /dev/userdata, ext4 as a fallback
 #  - root marker: /etc/jmsc200a-root (/etc/jiolinux-root also accepted)
 #  1. partitions come from blkdevparts= (cmdline): link /dev/<PARTNAME>
-#  2. feed the watchdog, leave breadcrumbs + dmesg in boot_a
+#  2. feed the watchdog, leave breadcrumbs + dmesg in the inactive boot partition
 #  3. `jroot=cache`: switch_root into the rescue system (cache:/debian)
 #  4. apply a pending snapshot rollback, or do a fresh installation (stage 2)
 #  5. switch_root into the main system (btrfs @ on userdata)
-#  6. otherwise: kernel log to boot_a, restart (the U-Boot boot counter moves on)
-# boot_a layout: 0 fallback mainline image | 24M current mainline image | 48M dtb |
+#  6. otherwise: kernel log to the inactive boot partition, restart (the U-Boot boot counter moves on)
+# the inactive boot partition layout: 0 fallback mainline image | 24M current mainline image | 48M dtb |
 #                56M dmesg (1M) | 60M crumbs
 SESSION=900
 B=/bin/busybox
@@ -27,14 +27,14 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 TRIES=$(sed -n 's/.* linux_tries=\([0-9]*\).*/\1/p' /proc/cmdline); TRIES=${TRIES:-?}
 k() { echo "initrd-ml: $*" > /dev/kmsg; }
 crumb() {
-  [ -b /dev/boot_a ] && printf 'INITRD-ML t=%s %s up=%s %80s\n' "$TRIES" "$*" "$(cut -d' ' -f1 /proc/uptime)" " " | \
-    dd of=/dev/boot_a bs=512 seek=122880 conv=fsync 2>/dev/null
+  [ -b /dev/jmsc200a-boot ] && printf 'INITRD-ML t=%s %s up=%s %80s\n' "$TRIES" "$*" "$(cut -d' ' -f1 /proc/uptime)" " " | \
+    dd of=/dev/jmsc200a-boot bs=512 seek=122880 conv=fsync 2>/dev/null
 }
-dump_dmesg() {   # 1 MiB at boot_a + 56 MiB, zero-padded, header line first
-  [ -b /dev/boot_a ] || return
+dump_dmesg() {   # 1 MiB at the inactive boot partition + 56 MiB, zero-padded, header line first
+  [ -b /dev/jmsc200a-boot ] || return
   { echo "DMESG-ML t=$TRIES $(uname -r) up=$(cut -d' ' -f1 /proc/uptime) tag=$1"; dmesg; } | head -c 1048000 > /tmp/dm
-  dd if=/dev/zero bs=1024 count=1024 2>/dev/null | dd of=/dev/boot_a bs=1M seek=56 conv=fsync 2>/dev/null
-  dd if=/tmp/dm of=/dev/boot_a bs=1M seek=56 conv=notrunc,fsync 2>/dev/null
+  dd if=/dev/zero bs=1024 count=1024 2>/dev/null | dd of=/dev/jmsc200a-boot bs=1M seek=56 conv=fsync 2>/dev/null
+  dd if=/tmp/dm of=/dev/jmsc200a-boot bs=1M seek=56 conv=notrunc,fsync 2>/dev/null
 }
 link_parts() {   # blkdevparts names -> /dev/<name>
   for u in /sys/class/block/*/uevent; do
@@ -84,9 +84,35 @@ provision_user() {
   return 0
 }
 
+# U-Boot pins the target selected during installation. Refuse a missing,
+# duplicate or contradictory target before logging or provisioning.
+boot_target() {
+  set -f
+  target=; parts=
+  for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+      jboot=*) [ -z "$target" ] || return 1; target=$arg ;;
+      blkdevparts=*) [ -z "$parts" ] || return 1; parts=$arg ;;
+    esac
+  done
+  set +f
+  case "$target" in
+    jboot=boot_a) active=boot_b ;;
+    jboot=boot_b) active=boot_a ;;
+    *) return 1 ;;
+  esac
+  target=${target#jboot=}
+  case "$parts," in *"($active)ro,"*) ;; *) return 1 ;; esac
+  case "$parts," in *"($target),"*) ;; *) return 1 ;; esac
+  echo "$target"
+}
+
 k "start $(uname -r)"
-n=0; while [ ! -e /dev/boot_a ] && [ $n -lt 120 ]; do link_parts; [ -e /dev/boot_a ] || sleep 0.25; n=$((n+1)); done
-k "partitions: $(ls /dev | grep -E '^(boot_a|env|cache|userdata)$' | tr '\n' ' ')"
+BOOT=$(boot_target) || { k "invalid boot slot"; reboot -f; exit 1; }
+n=0; while [ ! -b "/dev/$BOOT" ] && [ $n -lt 120 ]; do link_parts; [ -b "/dev/$BOOT" ] || sleep 0.25; n=$((n+1)); done
+[ -b "/dev/$BOOT" ] && ln -s "/dev/$BOOT" /dev/jmsc200a-boot ||
+  { k "missing boot partition"; reboot -f; exit 1; }
+k "Linux boot partition: $BOOT"
 crumb "start parts=$([ -e /dev/userdata ] && echo ok || echo MISSING)"
 
 for w in /dev/watchdog0 /dev/watchdog; do
@@ -248,7 +274,7 @@ if [ -z "$NODEB" ] && [ -b /dev/userdata ]; then
 fi
 
 # ---- fallback ----
-# Nothing could be started. Leave the kernel log in boot_a for diagnosis and
+# Nothing could be started. Leave the kernel log in the inactive boot partition for diagnosis and
 # restart: the boot counter in U-Boot moves on to the next rung (fallback
 # kernel, rescue system, then Android). `jshell=1` on the command line (set by
 # hand, development only) opens a root shell on the network instead.

@@ -24,6 +24,8 @@ First installable release: `jmsc200a-linux-0.1.0-beta1.zip` with a PC installer 
   also tries IPv6.
 - Confirm boots after two minutes and multi-user startup. A fallback boot cannot approve
   a failed trial. Preserve pending repair if writing the previous kernel back fails.
+- Detect the inactive boot partition automatically. Cross-check Android, both U-Boot
+  copies and the backup before installation. Use the selected partition through recovery.
 
 ### Test log
 
@@ -40,7 +42,8 @@ with the current mainline rescue build.
 
 ### Known limitations
 
-- Only boxes with active slot `_b` (the tested units); `_a` boxes are refused.
+- Only the `_b`-active layout has been used on hardware. Both slot directions have
+  offline coverage; the new automatic selection still needs an installation test.
 - No hardware video decoding, HDMI audio, CEC or IR remote yet; CPU limited to 1512 MHz.
 - No automatic rollback after failed starts (rescue system + `jmsc200a-rollback` instead).
 - Tested on the author's units only.

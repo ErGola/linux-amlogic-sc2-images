@@ -125,6 +125,7 @@ step_check() {
 	adb_ shell "mkdir -p $D" >/dev/null
 	adb_ push box/jmsc200a-env "$D/jmsc200a-env" >/dev/null
 	adb_ push box/check.sh "$D/check.sh" >/dev/null
+	adb_ push box/slot.sh "$D/slot.sh" >/dev/null || die "copying slot helper failed"
 	root "chmod 755 $D/jmsc200a-env; sh $D/check.sh $D"
 	grep -q '^RESULT: PASS' .last-run || die "the box did not pass the check (see the FAIL lines)"
 	ok "the box passed the check"
@@ -132,7 +133,9 @@ step_check() {
 
 test_backup() { # DIR
 	[ -f "$1/SHA256SUMS" ] || return 1
-	for f in env.img boot_a.img misc.img cache.img; do [ -f "$1/$f" ] || return 1; done
+	for f in env.img boot_a.img boot_b.img misc.img cache.img; do
+		[ -f "$1/$f" ] && grep -qF "  $f" "$1/SHA256SUMS" || return 1
+	done
 	[ "$(wc -l < "$1/SHA256SUMS")" -ge 20 ] || return 1
 	( cd "$1" && sha -c SHA256SUMS >/dev/null 2>&1 )
 }
@@ -190,7 +193,7 @@ step_account() {
 
 confirm_risk() {
 	warning
-	say "  Next: boot_a (unused Android slot), cache and the boot settings are written,"
+	say "  Next: the inactive boot partition, cache and the boot settings are written,"
 	say "  then the box restarts and erases Android's user data to install Linux."
 	say "  Keep the box powered during the whole installation (up to 30 minutes)."
 	ask "  Type I ACCEPT THE RISK to install, anything else to stop:"
@@ -202,14 +205,15 @@ step_stage1() {
 	root "df -k /data | awk 'NR==2 {print \$4}'" quiet
 	free=$(tail -n 1 .last-run)
 	[ "${free:-0}" -ge 2200000 ] 2>/dev/null || die "not enough free space in Android's /data (2.2 GB)"
-	for f in box/jmsc200a-env box/jmsc200a-fw box/stage1.sh box/STAGE1.SHA256SUMS images/boot-ml.img images/fire.dtb images/rescue.img; do
+	for f in box/jmsc200a-env box/jmsc200a-fw box/stage1.sh box/slot.sh box/STAGE1.SHA256SUMS images/boot-ml.img images/fire.dtb images/rescue.img; do
 		say "  ${f#*/}"; adb_ push "$f" "$D/${f#*/}" >/dev/null || die "copying $f failed"
 	done
 	t=$(mktemp -d)
 	printf 'USER=%s\n' "$USERNAME" > "$t/install-user"
 	printf '%s' "$P1" > "$t/install-password"; P1=""; P2=""
 	[ -n "$PUBKEY" ] && printf '%s\n' "$PUBKEY" > "$t/user-authorized_keys" || : > "$t/user-authorized_keys"
-	basename "$BACKUPDIR" > "$t/backup-verified"
+	adb_ push "$BACKUPDIR/env.img" "$D/backup-env.img" >/dev/null || die "backup env transfer failed"
+	cp "$BACKUPDIR/SHA256SUMS" "$t/backup-verified" || die "missing backup checksums"
 	for f in install-user install-password user-authorized_keys backup-verified; do
 		adb_ push "$t/$f" "$D/$f" >/dev/null || { rm -rf "$t"; die "copying $f failed"; }
 	done
@@ -280,7 +284,8 @@ step_install() {
 step_diagnose() {
 	head_ "Diagnostics from the box (read-only)"
 	f=$HERE/diagnostics-$(date +%Y%m%d-%H%M%S).txt
-	root "B=/dev/block/by-name/boot_a; E=$D/jmsc200a-env
+	root "E=$D/jmsc200a-env
+case \$(getprop ro.boot.slot_suffix) in _a) B=/dev/block/by-name/boot_b ;; _b) B=/dev/block/by-name/boot_a ;; *) exit 1 ;; esac
 echo '== boot settings'; [ -x \$E ] && \$E check /dev/block/by-name/env | grep -v '^bootcmd'
 [ -x \$E ] && for v in linux_tries linux_off linux_next; do echo \"\$v=\$(\$E get /dev/block/by-name/env \$v 2>/dev/null)\"; done
 echo '== breadcrumbs'; dd if=\$B bs=512 skip=122880 count=8 2>/dev/null | tr -d '\\000' | strings | head -20
@@ -300,14 +305,14 @@ pick_backup() {
 
 step_restore() {
 	head_ "Return to stock Android"
-	say "  Writes back the original boot settings and boot_a from your backup and makes"
+	say "  Restores the original boot settings and inactive boot partition and makes"
 	say "  Android do a factory reset on the next start: Linux and its files are erased."
 	pick_backup
 	test_backup "$BACKUPDIR" || die "the backup is incomplete or damaged"
 	ok "backup verified: $BACKUPDIR"
 	t=$(mktemp -d)
-	cp "$BACKUPDIR/env.img" "$BACKUPDIR/boot_a.img" "$BACKUPDIR/misc.img" "$t/"
-	grep -E ' (env|boot_a|misc)\.img$' "$BACKUPDIR/SHA256SUMS" > "$t/SHA256SUMS"
+	cp "$BACKUPDIR/env.img" "$BACKUPDIR/boot_a.img" "$BACKUPDIR/boot_b.img" "$BACKUPDIR/misc.img" box/jmsc200a-env "$t/" || die "cannot stage backup"
+	grep -E ' (env|boot_[ab]|misc)\.img$' "$BACKUPDIR/SHA256SUMS" > "$t/SHA256SUMS"
 	cp box/restore-stock.sh "$t/"
 	say "  Where is the box now?  1) in Linux   2) in Android (adb works)"
 	ask "  1 or 2:"; w=$REPLY
@@ -318,16 +323,16 @@ step_restore() {
 		ask "  Box address [jmsc200a.local]:"; h=${REPLY:-jmsc200a.local}
 		ask "  Your Linux user name:"; u=$REPLY
 		ssh "$u@$h" "rm -rf /tmp/jmsc200a-restore && mkdir -p /tmp/jmsc200a-restore" || die "ssh failed"
-		scp -q "$t/env.img" "$t/boot_a.img" "$t/misc.img" "$t/SHA256SUMS" "$u@$h:/tmp/jmsc200a-restore/" || die "copy failed"
+		scp -q "$t/env.img" "$t/boot_a.img" "$t/boot_b.img" "$t/misc.img" "$t/SHA256SUMS" "$u@$h:/tmp/jmsc200a-restore/" || die "copy failed"
 		ssh -t "$u@$h" "sudo /usr/local/sbin/jmsc200a-restore-stock /tmp/jmsc200a-restore --factory-reset" || die "restore failed; nothing was rebooted"
 		ssh -t "$u@$h" "sudo systemctl reboot" 2>/dev/null
 	else
 		need_adb; select_box; find_root
 		adb_ shell "mkdir -p $D/restore" >/dev/null
-		for f in env.img boot_a.img misc.img SHA256SUMS restore-stock.sh; do
+		for f in env.img boot_a.img boot_b.img misc.img SHA256SUMS restore-stock.sh jmsc200a-env; do
 			adb_ push "$t/$f" "$D/restore/$f" >/dev/null || die "copying $f failed"
 		done
-		root "sh $D/restore/restore-stock.sh $D/restore --factory-reset && echo RESTORE-OK && sync && sleep 2 && reboot"
+		root "chmod 755 $D/restore/jmsc200a-env && sh $D/restore/restore-stock.sh $D/restore --factory-reset && echo RESTORE-OK && sync && sleep 2 && reboot"
 		grep -q '^RESTORE-OK' .last-run || die "restore failed; nothing was rebooted"
 	fi
 	rm -rf "$t"

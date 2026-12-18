@@ -9,8 +9,8 @@ linux_boot (every cold boot):
   linux_off=1            -> skip (Android)
   linux_tries 4          -> skip (Android; stays until reset)
   linux_tries 3          -> rescue system on cache (jroot=cache), fallback kernel, tries=4
-  linux_tries 2          -> main system, fallback kernel (boot_a+0), tries=3
-  linux_tries unset/0/1  -> main system, current kernel (boot_a+24M), tries+1
+  linux_tries 2          -> main system, fallback kernel (inactive+0), tries=3
+  linux_tries unset/0/1  -> main system, current kernel (inactive+24M), tries+1
   linux_next=rescue      -> one-shot: rescue system on this boot
 The main system resets linux_tries=0 after a successful boot (jmsc200a-boot-ok
 service, via `jmsc200a-env set`). If anything in linux_boot fails or bootm
@@ -34,7 +34,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ubootenv as u  # noqa: E402  (ubootenv.py next to this file)
 
-READ_SIZE = 0x1800000          # fixed: covers boot_a images up to 24 MiB; 0x3080000+size < 0x5000000
+READ_SIZE = 0x1800000          # covers images up to 24 MiB; 0x3080000+size < 0x5000000
 assert 0x3080000 + READ_SIZE < 0x5000000
 
 LINUX_BOOT = (
@@ -51,7 +51,7 @@ LINUX_BOOT = (
     'echo linux_boot: returned, booting Android; fi; fi;'
 )
 
-# boot_a: 0 = fallback mainline image (release kernel; rescue system and third
+# Inactive boot partition: 0 = fallback mainline image (release kernel; rescue system and third
 # main-system attempt), 24 MiB = current mainline image, 48 MiB = device tree.
 ML_DTB_OFF = 0x3000000
 ML_ARGS = ("console=ttyS0,921600n8 rw panic=10 loglevel=7 clk_ignore_unused pd_ignore_unused "
@@ -59,10 +59,10 @@ ML_ARGS = ("console=ttyS0,921600n8 rw panic=10 loglevel=7 clk_ignore_unused pd_i
            "sysctl.kernel.panic_on_rcu_stall=1 "
            "jkernel=mainline")
 MAINLINE_BOOT = (
-    f'if store read ${{dtb_mem_addr}} boot_a {ML_DTB_OFF:#x} 0x40000; then '
-    f'if store read ${{loadaddr_kernel}} boot_a ${{linux_img}} {READ_SIZE:#x}; then '
+    f'if store read ${{dtb_mem_addr}} @BOOT@ {ML_DTB_OFF:#x} 0x40000; then '
+    f'if store read ${{loadaddr_kernel}} @BOOT@ ${{linux_img}} {READ_SIZE:#x}; then '
     'fdt addr ${dtb_mem_addr}; '
-    'setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} linux_tries=${linux_tries}; '
+    'setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} jboot=@BOOT@ linux_tries=${linux_tries}; '
     'bootm ${loadaddr_kernel}; fi; fi; '
     'echo mainline_boot: returned, reloading vendor dtb; run common_dtb_load; run storeargs;'
 )
@@ -91,14 +91,26 @@ def main():
     if disable:
         put("bootcmd", "run storeboot")
     else:
+        slot = env.get("active_slot")
+        if slot not in ("_a", "_b"):
+            sys.exit("invalid active slot")
+        for offset in u.OFFSETS:
+            valid, other, _ = u.parse_copy(raw[offset:offset + u.COPY])
+            if not valid or other.get("active_slot") != slot or other.get("lock") != "10100000":
+                sys.exit("inconsistent slot, lock or CRC")
+        boot = "boot_b" if slot == "_a" else "boot_a"
         put("linux_boot", LINUX_BOOT)
-        put("mainline_boot", MAINLINE_BOOT)
+        put("mainline_boot", MAINLINE_BOOT.replace("@BOOT@", boot))
         put("ml_args", ML_ARGS)
         if "--ml-parts" in sys.argv:
             parts = open(sys.argv[sys.argv.index("--ml-parts") + 1]).read().strip()
             assert re.match(r"blkdevparts=mmcblk[0-9]:", parts) and len(parts) < 1024, "bad ml_parts"
             put("ml_parts", parts)
         assert "ml_parts" in env, "pass --ml-parts FILE (the unit's partition table)"
+        for name in ("boot_a", "boot_b"):
+            suffix = "" if name == boot else "ro"
+            if re.findall(r"\(" + name + r"\)([^,]*)", env["ml_parts"]) != [suffix]:
+                sys.exit("boot partition map disagrees with active slot")
         put("bootcmd", "run linux_boot; run storeboot")
         put("linux_tries", tries)
     # the one-shot test chain must not stay armed

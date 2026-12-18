@@ -200,6 +200,8 @@ function Step-Check {
 	Head "Checking the box (read-only)"
 	Adb shell "mkdir -p $D" | Out-Null
 	Adb push "$Here\box\jmsc200a-env" "$D/jmsc200a-env" | Out-Null
+	Adb push "$Here\box\slot.sh" "$D/slot.sh" | Out-Null
+	if ($script:AdbRc -ne 0) { Die "copying slot helper failed" }
 	Adb push "$Here\box\check.sh" "$D/check.sh" | Out-Null
 	$out = Invoke-Root "chmod 755 $D/jmsc200a-env; sh $D/check.sh $D"
 	if (-not ($out -match '^RESULT: PASS')) { Die "the box did not pass the check (see the FAIL lines above)" }
@@ -216,14 +218,16 @@ function Test-Backup([string]$Dir) {
 	$sums = Join-Path $Dir "SHA256SUMS"
 	if (-not (Test-Path $sums)) { return $false }
 	$n = 0
+	$verified = @{}
 	foreach ($line in Get-Content $sums) {
 		if ($line -notmatch '^([0-9a-f]{64})\s+(.+)$') { continue }
 		$f = Join-Path $Dir $Matches[2].Trim(); $n++
 		if (-not (Test-Path $f)) { Warn "backup file missing: $($Matches[2])"; return $false }
 		if ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -ne $Matches[1]) { Warn "backup file damaged: $($Matches[2])"; return $false }
+		$verified[$Matches[2].Trim()] = $true
 	}
-	foreach ($need in "env.img", "boot_a.img", "misc.img", "cache.img") {
-		if (-not (Test-Path (Join-Path $Dir $need))) { Warn "backup has no $need"; return $false }
+	foreach ($need in "env.img", "boot_a.img", "boot_b.img", "misc.img", "cache.img") {
+		if (-not $verified[$need]) { Warn "backup has no verified $need"; return $false }
 	}
 	return ($n -ge 20)
 }
@@ -304,7 +308,7 @@ function Step-Account {
 function Confirm-Risk {
 	Show-Warning
 	Say ""
-	Say "  Next: the box's boot_a (unused Android slot), cache and boot settings are written," "Yellow"
+	Say "  Next: the inactive boot partition, cache and boot settings are written," "Yellow"
 	Say "  then the box restarts and erases Android's user data to install Linux." "Yellow"
 	Say "  Keep the box powered during the whole installation (up to 30 minutes)." "Yellow"
 	$a = Ask "  Type I ACCEPT THE RISK to install, anything else to stop"
@@ -317,7 +321,7 @@ function Step-Stage1 {
 	if ("$free".Trim() -notmatch '^\d+$' -or [int64]("$free".Trim()) -lt 2200000) { Die "not enough free space in Android's /data (need about 2.2 GB)" }
 	$files = @{ "box\jmsc200a-env" = "jmsc200a-env"; "box\jmsc200a-fw" = "jmsc200a-fw"; "box\stage1.sh" = "stage1.sh";
 		"box\STAGE1.SHA256SUMS" = "STAGE1.SHA256SUMS"; "images\boot-ml.img" = "boot-ml.img"; "images\fire.dtb" = "fire.dtb";
-		"images\rescue.img" = "rescue.img" }
+		"box\slot.sh" = "slot.sh"; "images\rescue.img" = "rescue.img" }
 	foreach ($k in $files.Keys) {
 		Say "  $($files[$k])"
 		Adb push "$Here\$k" "$D/$($files[$k])" | Out-Null
@@ -329,7 +333,9 @@ function Step-Stage1 {
 		[IO.File]::WriteAllText("$tmp\install-user", "USER=$($script:User)`n", $Utf8)
 		[IO.File]::WriteAllText("$tmp\install-password", $script:Pass, $Utf8)
 		[IO.File]::WriteAllText("$tmp\user-authorized_keys", $(if ($script:PubKey) { "$($script:PubKey)`n" } else { "" }), $Utf8)
-		[IO.File]::WriteAllText("$tmp\backup-verified", "$(Split-Path -Leaf $script:BackupDir)`n", $Utf8)
+		Adb push "$script:BackupDir\env.img" "$D/backup-env.img" | Out-Null
+		if ($script:AdbRc -ne 0) { Die "backup env transfer failed" }
+		Copy-Item "$script:BackupDir\SHA256SUMS" "$tmp\backup-verified"
 		foreach ($f in "install-user", "install-password", "user-authorized_keys", "backup-verified") {
 			Adb push "$tmp\$f" "$D/$f" | Out-Null
 			if ($script:AdbRc -ne 0) { Die "copying $f failed" }
@@ -467,14 +473,14 @@ function Step-Diagnose {
 	Head "Diagnostics from the box (read-only)"
 	$f = Join-Path $Here ("diagnostics-{0:yyyyMMdd-HHmmss}.txt" -f (Get-Date))
 	$out = Invoke-Root @"
-B=/dev/block/by-name/boot_a
+case `$(getprop ro.boot.slot_suffix) in _a) B=/dev/block/by-name/boot_b ;; _b) B=/dev/block/by-name/boot_a ;; *) exit 1 ;; esac
 E=$D/jmsc200a-env
 echo "== boot counter / settings"
 [ -x `$E ] && `$E check /dev/block/by-name/env | grep -v '^bootcmd'
 [ -x `$E ] && for v in linux_tries linux_off linux_next; do echo "`$v=`$(`$E get /dev/block/by-name/env `$v 2>/dev/null)"; done
-echo "== breadcrumbs (boot_a +60 MiB)"
+echo "== breadcrumbs (`$B +60 MiB)"
 dd if=`$B bs=512 skip=122880 count=8 2>/dev/null | tr -d '\000' | strings | head -20
-echo "== last Linux log (boot_a +56 MiB)"
+echo "== last Linux log (`$B +56 MiB)"
 dd if=`$B bs=1M skip=56 count=1 2>/dev/null | tr -d '\000' | head -c 200000
 "@ -Quiet
 	[IO.File]::WriteAllLines($f, [string[]]$out, $Utf8)
@@ -497,7 +503,7 @@ function Pick-Backup {
 
 function Step-Restore {
 	Head "Return to stock Android"
-	Say "  This writes back the box's original boot settings and boot_a from your backup"
+	Say "  This restores the original boot settings and inactive boot partition"
 	Say "  and makes Android do a factory reset on the next start: Linux, your Linux files"
 	Say "  and the rescue system are erased; Android starts as after a factory reset"
 	Say "  (still unlocked/rooted as before the installation)."
@@ -508,8 +514,9 @@ function Step-Restore {
 	Ok "backup verified: $b"
 	$tmp = Join-Path $env:TEMP ("jmsc200a-restore-" + [guid]::NewGuid().ToString("N"))
 	New-Item -ItemType Directory -Path $tmp | Out-Null
-	foreach ($f in "env.img", "boot_a.img", "misc.img") { Copy-Item (Join-Path $b $f) $tmp }
-	Get-Content (Join-Path $b "SHA256SUMS") | Where-Object { $_ -match '\s(env|boot_a|misc)\.img$' } |
+	foreach ($f in "env.img", "boot_a.img", "boot_b.img", "misc.img") { Copy-Item (Join-Path $b $f) $tmp }
+	Copy-Item "$Here\box\jmsc200a-env" $tmp
+	Get-Content (Join-Path $b "SHA256SUMS") | Where-Object { $_ -match '\s(env|boot_[ab]|misc)\.img$' } |
 		ForEach-Object { $_ } | Set-Content -Encoding ascii "$tmp\SHA256SUMS"
 	Copy-Item "$Here\box\restore-stock.sh" "$tmp\restore-stock.sh"
 	Say ""
@@ -528,7 +535,7 @@ function Step-Restore {
 		$u = (Ask "  Your Linux user name").Trim()
 		Say "  Copying the backup files to the box (enter your Linux password if asked)..."
 		& $ssh.Source "$u@$h" "rm -rf /tmp/jmsc200a-restore && mkdir -p /tmp/jmsc200a-restore"
-		& $scp.Source -q "$tmp\env.img" "$tmp\boot_a.img" "$tmp\misc.img" "$tmp\SHA256SUMS" "$u@$($h):/tmp/jmsc200a-restore/"
+		& $scp.Source -q "$tmp\env.img" "$tmp\boot_a.img" "$tmp\boot_b.img" "$tmp\misc.img" "$tmp\SHA256SUMS" "$u@$($h):/tmp/jmsc200a-restore/"
 		if ($LASTEXITCODE -ne 0) { Die "copying to the box failed" }
 		Say "  Restoring (sudo asks for your Linux password)..."
 		& $ssh.Source -t "$u@$h" "sudo /usr/local/sbin/jmsc200a-restore-stock /tmp/jmsc200a-restore --factory-reset"
@@ -538,11 +545,11 @@ function Step-Restore {
 	} else {
 		Get-Adb; Select-Box; Find-Root
 		Adb shell "mkdir -p $D/restore" | Out-Null
-		foreach ($f in "env.img", "boot_a.img", "misc.img", "SHA256SUMS", "restore-stock.sh") {
+		foreach ($f in "env.img", "boot_a.img", "boot_b.img", "misc.img", "SHA256SUMS", "restore-stock.sh", "jmsc200a-env") {
 			Adb push "$tmp\$f" "$D/restore/$f" | Out-Null
 			if ($script:AdbRc -ne 0) { Die "copying $f failed" }
 		}
-		$out = Invoke-Root "sh $D/restore/restore-stock.sh $D/restore --factory-reset && echo RESTORE-OK && sync && sleep 2 && reboot"
+		$out = Invoke-Root "chmod 755 $D/restore/jmsc200a-env && sh $D/restore/restore-stock.sh $D/restore --factory-reset && echo RESTORE-OK && sync && sleep 2 && reboot"
 		if (-not ($out -match '^RESTORE-OK')) { Die "restore failed (see above); nothing was rebooted" }
 	}
 	Remove-Item -Recurse -Force $tmp

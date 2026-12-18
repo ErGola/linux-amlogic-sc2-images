@@ -153,6 +153,23 @@ static const struct copy *in_use(const struct copy *c)
 	return NULL;
 }
 
+/* Never infer the target from the partition order or a default slot. */
+static const char *inactive_boot(const struct copy *c)
+{
+	const char *slot = get(c, "active_slot");
+
+	if (!slot || (strcmp(slot, "_a") && strcmp(slot, "_b")))
+		return NULL;
+	for (int i = 0; i < NCOPIES; i++) {
+		const char *s = get(&c[i], "active_slot");
+		const char *lock = get(&c[i], "lock");
+
+		if (!c[i].crc_ok || !s || strcmp(slot, s) || !lock || strcmp(lock, UNLOCKED))
+			return NULL;
+	}
+	return !strcmp(slot, "_a") ? "boot_b" : "boot_a";
+}
+
 static int cmd_check(const struct copy *c)
 {
 	const struct copy *u = in_use(c);
@@ -168,8 +185,8 @@ static int cmd_check(const struct copy *c)
 	printf("bootcmd: %s\n", bootcmd ? bootcmd : "(missing)");
 	printf("linux boot chain: %s\n", u && get(u, "linux_boot") ? "present" : "absent");
 
-	if (!c[0].crc_ok) {
-		printf("NOT SAFE: copy 0 is damaged\n");
+	if (!c[0].crc_ok || !c[1].crc_ok) {
+		printf("NOT SAFE: damaged environment copy\n");
 		safe = 0;
 	}
 	if (!lock || strcmp(lock, UNLOCKED)) {
@@ -570,7 +587,7 @@ out:
 #define ML_READ_SIZE	0x1800000
 #define ML_DTB_OFF	0x3000000
 /*
- * boot_a: 0 = fallback mainline image (the release kernel, used for the rescue
+ * Inactive boot partition: 0 = fallback mainline image (the release kernel, used for the rescue
  * system and the third main-system attempt), 24 MiB = current mainline image
  * (kernel updates go here), 48 MiB = device tree. No vendor kernel is used.
  */
@@ -643,14 +660,6 @@ static int cmd_native(int argc, char **argv)
 			}
 		}
 	}
-	snprintf(mainline_boot, sizeof mainline_boot,
-		 "if store read ${dtb_mem_addr} boot_a %#x 0x40000; then "
-		 "if store read ${loadaddr_kernel} boot_a ${linux_img} %#x; then "
-		 "fdt addr ${dtb_mem_addr}; "
-		 "setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} linux_tries=${linux_tries}; "
-		 "bootm ${loadaddr_kernel}; fi; fi; "
-		 "echo mainline_boot: returned, reloading vendor dtb; run common_dtb_load; run storeargs;",
-		 ML_DTB_OFF, ML_READ_SIZE);
 	snprintf(triesbuf, sizeof triesbuf, "%s", tries);
 
 	live = malloc(DEV_SIZE);
@@ -678,7 +687,39 @@ static int cmd_native(int argc, char **argv)
 			fprintf(stderr, "ABORT: live env copy %d has a bad CRC\n", i);
 			goto out;
 		}
+		c[i].crc_ok = walk(&c[i], NULL, NULL) >= 0;
 	}
+	const char *boot = inactive_boot(c);
+	if (!boot) {
+		fprintf(stderr, "ABORT: missing, locked or inconsistent slot information\n");
+		goto out;
+	}
+	for (char s = 'a'; s <= 'b'; s++) {
+		char name[] = "(boot_a)";
+		name[6] = s;
+		const char *p = strstr(mlparts, name);
+		if (!p || strstr(p + 1, name))
+			goto bad_parts;
+		p += strlen(name);
+		if (s != boot[5]) {
+			if (strncmp(p, "ro", 2))
+				goto bad_parts;
+			p += 2;
+		}
+		if (!*p || *p == ',')
+			continue;
+bad_parts:
+		fprintf(stderr, "ABORT: boot partition map disagrees with active slot\n");
+		goto out;
+	}
+	snprintf(mainline_boot, sizeof mainline_boot,
+		 "if store read ${dtb_mem_addr} %s %#x 0x40000; then "
+		 "if store read ${loadaddr_kernel} %s ${linux_img} %#x; then "
+		 "fdt addr ${dtb_mem_addr}; "
+		 "setenv bootargs ${ml_args} ${ml_parts} mac=${mac} ${linux_root} jboot=%s linux_tries=${linux_tries}; "
+		 "bootm ${loadaddr_kernel}; fi; fi; "
+		 "echo mainline_boot: returned, reloading vendor dtb; run common_dtb_load; run storeargs;",
+		 boot, ML_DTB_OFF, boot, ML_READ_SIZE, boot);
 	if (memcmp(c[0].buf, c[1].buf, COPY_SIZE)) {
 		const char *lock0 = get(&c[0], "lock");
 
@@ -779,7 +820,7 @@ int main(int argc, char **argv)
 		return cmd_native(argc, argv);
 
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s check|dump|get DEV|IMG [NAME]\n"
+		fprintf(stderr, "usage: %s check|dump|get|inactive DEV|IMG [NAME]\n"
 				"       %s set DEV NAME VALUE\n"
 				"       %s write DEV IMG CUR_MD5\n"
 				"       %s native DEV OUT ML_PARTS_FILE [--tries N]\n",
@@ -800,6 +841,13 @@ int main(int argc, char **argv)
 
 	if (!strcmp(argv[1], "check"))
 		return cmd_check(c);
+	if (!strcmp(argv[1], "inactive") && argc == 3) {
+		const char *boot = inactive_boot(c);
+		if (!boot)
+			return 1;
+		puts(boot);
+		return 0;
+	}
 
 	if (!strcmp(argv[1], "set") && argc == 5)
 		return cmd_set(argv[2], argv[3], argv[4]);

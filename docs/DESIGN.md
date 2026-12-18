@@ -5,14 +5,21 @@
 | Partition | Size | Use | Written by the installer |
 |---|---|---|---|
 | `bootloader`, `tee`, `factory`, `cri_data`, `param`, `reserved`, `frp` | - | U-Boot, secure firmware, calibration | **never** |
-| `boot_b`, `vendor_boot_*`, `super`, `vbmeta*`, `dtbo_*` | - | stock Android (active slot `_b`) | **never** |
+| active boot, `vendor_boot_*`, `super`, `vbmeta*`, `dtbo_*` | - | stock Android | **never** |
 | `env` | 8 MiB | U-Boot settings | Linux boot chain added; unlock state kept; both copies verified |
-| `boot_a` | 64 MiB | unused by Android (inactive slot) | kernels + device tree, see below |
+| inactive boot | 64 MiB | unused by running Android | kernels + device tree, see below |
 | `cache` | 1.5 GiB | Android cache | **rescue system** (ext4), good-kernel copy, installer payload |
 | `userdata` | rest | Android user data | **Linux system and your files** (btrfs) |
 | `misc` | 2 MiB | Android recovery commands | only by *Return to stock* (factory-reset command) |
 
-### `boot_a` layout (64 MiB)
+### Inactive boot layout (64 MiB)
+
+`ro.boot.slot_suffix` and `active_slot` in both CRC-checked environment copies
+must agree. Android `_a` selects `boot_b`; `_b` selects `boot_a`. Stage 1 checks
+the backup serial, slot and both boot hashes before writing. The generated U-Boot
+commands read the DTB and both kernels from that same partition. The initramfs
+cross-checks `jboot=` against `blkdevparts=` (active boot read-only), then links
+`/dev/jmsc200a-boot` to the selected partition for Debian and rescue.
 
 | Offset | Content |
 |---|---|
@@ -39,10 +46,10 @@ As implemented in `tools/env-reference/mknative_env.py` and, byte-identical, in
 |---|---|---|---|
 | `linux_off=1` | - | - | stock Android |
 | 4 | - | - | stock Android |
-| 3 | 4 | fallback (`boot_a`+0) | **rescue** (`jroot=cache`) |
-| 2 | 3 | fallback (`boot_a`+0) | main |
-| 1 | 2 | current (`boot_a`+24M) | main |
-| unset / 0 / other | 1 | current (`boot_a`+24M) | main |
+| 3 | 4 | fallback (+0) | **rescue** (`jroot=cache`) |
+| 2 | 3 | fallback (+0) | main |
+| 1 | 2 | current (+24M) | main |
+| unset / 0 / other | 1 | current (+24M) | main |
 
 - `linux_next=rescue` (one-shot, `jmsc200a-boot rescue`) starts the rescue system once.
 - The rescue system, once it has started completely, sets 4 back to 3, so it stays the
@@ -52,7 +59,7 @@ As implemented in `tools/env-reference/mknative_env.py` and, byte-identical, in
 The mainline initramfs (`tools/initramfs/mainline/init`) decides the root: `jroot=cache` mounts the
 `cache` ext4 and switches into its `/debian` directory (rescue system); otherwise it applies a pending
 rollback, performs a fresh installation if `userdata` is an empty btrfs, and switches into the btrfs
-subvolume `@`. If nothing can be started it saves the kernel log in `boot_a` and restarts, so the
+subvolume `@`. If nothing can be started it saves the kernel log in the inactive boot partition and restarts, so the
 counter moves on.
 
 ### Android as the last resort
@@ -86,7 +93,7 @@ not cover this; it is prevented instead:
 ## Installation order
 
 Android cannot erase `userdata` while it uses it, so:
-1. **Stage 1, in Android** (`installer/box/stage1.sh`): `boot_a`, rescue image on `cache` (with
+1. **Stage 1, in Android** (`installer/box/stage1.sh`): inactive boot, rescue image on `cache` (with
    the stage-2 payload inside), the unit's firmware and the user's account files on `cache`, boot
    chain in `env` with `linux_tries=3`, reboot.
 2. **Stage 2, rescue system** (`jmsc200a-autoinstall.service` -> `rootfs/jmsc200a-stage2.sh`):
@@ -98,10 +105,10 @@ Android cannot erase `userdata` while it uses it, so:
 ## Kernel updates: always one good kernel behind
 
 `jmsc200a-kernel install NEW.img` stores the image on `cache` as a trial and writes it to
-`boot_a`+24M. `jmsc200a-boot-ok.service` promotes it to the good kernel after a complete boot. If it
+`/dev/jmsc200a-boot`+24M. `jmsc200a-boot-ok.service` promotes it to the good kernel after a complete boot. If it
 does not get there, the counter reaches the rescue system, whose `jmsc200a-trial-repair.service`
 writes the good kernel back, resets the counter and restarts. In addition the fallback kernel at
-`boot_a`+0 is tried before the rescue system.
+`/dev/jmsc200a-boot`+0 is tried before the rescue system.
 
 ## Snapshots
 
@@ -120,11 +127,11 @@ system can offer it too.
 Debian on `cache` (ext4, `/debian`), started with the fallback kernel. SSH as root with the password
 chosen at installation (`jmsc200a-rescue.local`), systemd-networkd with DHCP on Ethernet, and the
 tools: `jmsc200a-rollback`, `jmsc200a-kernel`, `jmsc200a-boot`, `jmsc200a-restore-stock`, btrfs and
-ext4 tools. Diagnostics of each rescue start go to `/var/log/jmsc200a-boot.log` and `boot_a`+56M.
+ext4 tools. Diagnostics of each rescue start go to `/var/log/jmsc200a-boot.log` and `/dev/jmsc200a-boot`+56M.
 
 ## Returning to stock
 
 `jmsc200a-restore-stock BACKUP_DIR --factory-reset` checks the backup's checksums, writes back
-`env` and `boot_a` with read-back verification, and writes Android recovery's "wipe data + cache"
+`env` and the inactive boot partition with read-back verification, and writes Android recovery's "wipe data + cache"
 command to `misc`. The installer's *Return to stock Android* option runs it over SSH (box in Linux)
 or adb (box in Android).

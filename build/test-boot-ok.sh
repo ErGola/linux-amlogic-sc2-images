@@ -9,7 +9,7 @@ cd "$t"
 mkdir -p bin cache/debian/var/lib/jmsc200a/good-kernel
 d=cache/debian/var/lib/jmsc200a
 sed -e 's|/usr/local/sbin/|./bin/|g' -e 's|/mnt/jmsc200a-cache|cache|g' \
-	-e 's|/dev/boot_a|boot.img|g' -e 's|-b /dev/cache|-d cache|' \
+	-e 's|/dev/jmsc200a-boot|boot.img|g' -e 's|-b /dev/cache|-d cache|' \
 	-e 's|/proc/cmdline|cmdline|g' -e 's|/run/jmsc200a-boot-ok|confirmed|g' \
 	-e 's|/dev/env|env.img|g' "$repo/rootfs/jmsc200a-boot-ok.sh" > confirm.sh
 printf '#!/bin/sh\necho "$@" > env.log\n' > bin/jmsc200a-env

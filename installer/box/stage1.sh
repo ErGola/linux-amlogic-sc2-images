@@ -2,16 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Stage 1 of the installation, run as root in Android by the PC installer, in
 # ONE command (so nothing can change between the env write and the reboot):
-#   1. re-check the box (model, unlocked, slot _b) and the backup marker
+#   1. re-check the box (model, unlocked, active slot) and the backup marker
 #   2. verify the release files and the per-install files (user, password)
 #   3. take the Wi-Fi/Bluetooth firmware from THIS box's own Android
-#   4. boot_a: mainline image @0 (fallback/rescue) and @24M, dtb @48M (readback-verified)
+#   4. inactive boot partition: mainline image @0 (fallback/rescue) and @24M, dtb @48M (readback-verified)
 #   5. cache: write the rescue system (readback-verified), then store the
 #      unit's firmware, the user setup and the first-boot marker in it
 #   6. env: add the Linux boot chain to the box's own live env (jmsc200a-env
 #      native) and write both copies with md5 precheck + readback verification
 #   7. reboot into the rescue system (linux_tries=3), which finishes on its own
-# Nothing outside boot_a, cache and env is written here. userdata (Android's
+# Nothing outside the inactive boot partition, cache and env is written here. userdata (Android's
 # user data) is erased later, by the rescue system.
 D=/data/local/tmp/jmsc200a
 BN=/dev/block/by-name
@@ -21,43 +21,45 @@ cd $D || { echo "STAGE1 ABORT: no $D"; exit 1; }
 fail() { echo "STAGE1 ABORT: $*"; echo "STAGE1 RESULT: FAILED"; exit 1; }
 step() { echo "== $*"; }
 
-# Partition table for the mainline kernel (blkdevparts=), from the running
-# kernel's own partition list (Android's command line does not carry it).
-# Linux may write only cache, env, misc, boot_a, metadata and userdata.
-mk_blkdevparts() {
-	out=""; cnt=0
-	for line in $(for d in /sys/block/mmcblk0/*/partition; do
-			p=${d%/partition}; echo "$(cat "$d"):${p##*/}:$(cat "$p/start"):$(cat "$p/size")"
-		done | sort -n -t: -k1,1); do
-		IFS=: read -r num name st sz <<EOF
-$line
-EOF
-		cnt=$((cnt + 1))
-		[ "$num" = "$cnt" ] || return 1
-		case "$name" in cache|env|misc|boot_a|metadata|userdata) ro="" ;; *) ro=ro ;; esac
-		out="$out${out:+,}$((sz / 2))K@$((st / 2))K($name)$ro"
-	done
-	for need in "(cache)" "(env)" "(boot_a)" "(userdata)"; do
-		case "$out" in *"$need"*) ;; *) return 1 ;; esac
-	done
-	echo "blkdevparts=mmcblk0:$out"
-}
 
 step "box"
 [ "$(id -u)" = 0 ] || fail "not running as root"
 [ "$(getprop ro.product.model)" = JMSC200A ] || fail "not a JMSC200A"
 [ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail "bootloader not unlocked"
-[ "$(getprop ro.boot.slot_suffix)" = _b ] || fail "active slot is not _b (boot_a must be the unused slot)"
-for p in boot_a cache env userdata; do [ -b "$BN/$p" ] || fail "partition $p missing"; done
-[ "$(blockdev --getsize64 $BN/boot_a)" = 67108864 ] || fail "boot_a is not 64 MiB"
+for p in boot_a boot_b cache env userdata; do [ -b "$BN/$p" ] || fail "partition $p missing"; done
 [ "$(blockdev --getsize64 $BN/cache)" = 1610612736 ] || fail "cache is not 1536 MiB"
 [ -f backup-verified ] || fail "no verified backup on the PC (run the installer's backup step)"
-echo "   JMSC200A, unlocked, slot _b, backup verified on the PC ($(cat backup-verified))"
+
 
 step "release files"
 sha256sum -c STAGE1.SHA256SUMS >/dev/null 2>&1 ||
 	{ sha256sum -c STAGE1.SHA256SUMS 2>&1 | grep -v ': OK'; fail "release files damaged (copy again)"; }
 echo "   all release files OK"
+
+. "$D/slot.sh" || fail "slot helper missing"
+CUR=$(md5sum "$BN/env" | cut -d' ' -f1)
+detect_slot "$E" || fail "unknown or inconsistent slot, boot partitions or environment"
+echo "   Android active: $ACTIVE; Linux target: $BOOT"
+for p in env boot_a boot_b; do
+	want=$(sed -n "s/^\\([0-9a-f]*\\)  $p\\.img\$/\\1/p" backup-verified)
+	if [ "$p" = env ]; then
+		[ -n "$want" ] && [ "$want" = "$(sha256sum < backup-env.img | cut -d' ' -f1)" ] &&
+			[ "$("$E" inactive backup-env.img)" = "$BOOT" ] &&
+			[ -n "$("$E" get "$BN/env" 'serial#')" ] &&
+			[ "$("$E" get backup-env.img 'serial#')" = "$("$E" get "$BN/env" 'serial#')" ] ||
+			fail "backup does not match this box and slot; take a fresh backup"
+		rm -f backup-env.img
+		continue
+	fi
+	[ -n "$want" ] && [ "$want" = "$(sha256sum < "$BN/$p" | cut -d' ' -f1)" ] ||
+		fail "$p differs from the verified backup; take a fresh backup"
+done
+ML=$(mk_blkdevparts) || fail "cannot read the partition table"
+printf '%s\n' "$ML" > ml_parts.txt
+echo "   partition table: $(echo "$ML" | tr ',' '\n' | wc -l) partitions"
+$E native $BN/env env-new.img ml_parts.txt --tries 3 || fail "cannot build the new env from this box's own env"
+$E check env-new.img | grep -q 'verdict: SAFE' || fail "generated env is not safe"
+$E check env-new.img | grep -q 'linux boot chain: present' || fail "generated env has no Linux chain"
 
 step "your user account"
 [ -f install-user ] || fail "missing install-user"
@@ -95,23 +97,25 @@ else
 	echo "   NOTE: no Bluetooth firmware found; Bluetooth will not work"
 fi
 
-wr_boot_a() { # FILE OFFSET_MIB WHAT
+wr_boot() { # FILE OFFSET_MIB WHAT
 	sz=$(stat -c %s "$1")
-	dd if="$1" of=$BN/boot_a bs=1M seek="$2" conv=notrunc 2>/dev/null || fail "write $3"
+	dd if="$1" of="$BN/$BOOT" bs=1M seek="$2" conv=notrunc 2>/dev/null || fail "write $3"
 	sync
 	echo 3 > /proc/sys/vm/drop_caches
 	cnt=$(( (sz + 1048575) / 1048576 ))
-	md=$(dd if=$BN/boot_a bs=1M skip="$2" count=$cnt 2>/dev/null | head -c "$sz" | md5sum | cut -d' ' -f1)
+	md=$(dd if="$BN/$BOOT" bs=1M skip="$2" count=$cnt 2>/dev/null | head -c "$sz" | md5sum | cut -d' ' -f1)
 	[ "$md" = "$(md5sum < "$1" | cut -d' ' -f1)" ] || fail "$3 readback"
 	echo "   $3 verified ($sz bytes at +$2 MiB)"
 }
 
-step "boot_a (the unused Android slot): kernels and device tree"
-wr_boot_a boot-ml.img 0 "fallback kernel"
-wr_boot_a boot-ml.img 24 "kernel"
-wr_boot_a fire.dtb 48 "device tree"
+[ "$(getprop ro.boot.slot_suffix)" = "$ACTIVE" ] &&
+	[ "$("$E" inactive "$BN/env")" = "$BOOT" ] || fail "slot changed"
+step "$BOOT (the unused Android slot): kernels and device tree"
+wr_boot boot-ml.img 0 "fallback kernel"
+wr_boot boot-ml.img 24 "kernel"
+wr_boot fire.dtb 48 "device tree"
 # clear the old log areas (56-64 MiB) so diagnostics only show this installation
-dd if=/dev/zero of=$BN/boot_a bs=1M seek=56 count=8 conv=notrunc 2>/dev/null
+dd if=/dev/zero of="$BN/$BOOT" bs=1M seek=56 count=8 conv=notrunc 2>/dev/null
 sync
 
 step "cache: rescue system"
@@ -157,13 +161,7 @@ sync
 echo "   verified"
 
 step "boot settings (env): add the Linux boot chain"
-ML=$(mk_blkdevparts) || fail "cannot read the partition table"
-printf '%s\n' "$ML" > ml_parts.txt
-echo "   partition table: $(echo "$ML" | tr ',' '\n' | wc -l) partitions"
-$E native $BN/env env-new.img ml_parts.txt --tries 3 || fail "cannot build the new env from this box's own env"
-$E check env-new.img | grep -q 'verdict: SAFE' || fail "generated env is not safe"
-$E check env-new.img | grep -q 'linux boot chain: present' || fail "generated env has no Linux chain"
-CUR=$(md5sum $BN/env | cut -d' ' -f1)
+[ "$(getprop ro.boot.slot_suffix)" = "$ACTIVE" ] || fail "active slot changed"
 $E write $BN/env env-new.img "$CUR" || fail "env write (nothing was rebooted; the old env is in place)"
 $E check $BN/env | grep -q 'verdict: SAFE' || fail "env final check"
 $E check $BN/env | grep -q 'linux boot chain: present' || fail "env final check: chain missing"

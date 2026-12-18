@@ -19,7 +19,7 @@ Read this page once completely before you start. Keep [RECOVERY.md](RECOVERY.md)
 
 | | |
 |---|---|
-| Box | Jio **JMSC200A**, already **unlocked and rooted** (adb as root, or `su`), active slot `_b` |
+| Box | Jio **JMSC200A**, already **unlocked and rooted** (adb as root, or `su`), active slot `_a` or `_b` |
 | PC | Windows 10/11 or Linux, about 10 GB free disk space |
 | Cable | USB cable from the PC to the box's USB port (or the box on your network, see step 2) |
 | Network | Ethernet cable from the box to your router |
@@ -57,16 +57,27 @@ installer asks for it.
 Choose **1) Install Linux**. The installer then goes through these steps on its own and tells you
 what it does. A log file `install-log-<date>.txt` is written in the folder.
 
+Check the **active slot** and **Linux target** printed by the installer:
+
+| Android active | Linux target | Hardware coverage |
+|---|---|---|
+| `_a` | `boot_b` | Offline tests only |
+| `_b` | `boot_a` | Previous installer tested on this layout |
+
+There is no slot switch to perform. If Android and the boot settings disagree,
+the installer stops. After an Android update, make a new backup rather than
+reusing one from a different slot or build.
+
 | Step | What happens | Changes the box? |
 |---|---|---|
 | Checking the downloaded files | every file against `SHA256SUMS` | no |
 | adb | if `adb` is missing (Windows), offers to download Google's platform tools | no |
 | Connecting / root access | finds the box, checks it's a JMSC200A and that root works | no |
-| Checking the box | model, unlock state, slot `_b`, partition sizes, boot settings, free space; one PASS/WARN/FAIL line each | no |
+| Checking the box | model, unlock state, active slot, Linux target, partition sizes, boot settings, free space; one PASS/WARN/FAIL line each | no |
 | Backup | copies every partition except Android's user data (about 4 GB) to `backups\backup-<serial>-<date>`, then checks every file on the PC | no |
 | Your Linux account | user name, password, optional SSH key from this PC | no |
 | Confirmation | shows the warning again; you type `I ACCEPT THE RISK` | - |
-| Stage 1 (Android) | copies Linux to the box, writes `boot_a` and `cache`, adds the Linux boot chain to the boot settings, verifies everything, restarts the box | **yes** |
+| Stage 1 (Android) | copies Linux to the box, writes the inactive boot partition and `cache`, adds the Linux boot chain to the boot settings, verifies everything, restarts the box | **yes** |
 | Stage 2 (rescue system) | runs by itself: erases Android's user data and creates the Linux file system there, restarts | **yes** |
 | First start | unpacks Debian, creates your account, starts Linux | **yes** |
 

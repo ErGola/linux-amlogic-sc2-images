@@ -2,13 +2,13 @@
 # Kernel updates: always one good kernel behind.
 #   jmsc200a-kernel status
 #   jmsc200a-kernel install NEW_BOOT_ML.IMG
-# The new kernel is written to boot_a (mainline area at 24 MiB) and marked
+# The new kernel is written to the inactive boot partition (mainline area at 24 MiB) and marked
 # "on trial" together with a copy on cache; the previous good kernel stays in
 # cache:/var/lib/jmsc200a/good-kernel/. If the new kernel does not finish
 # booting, the rescue system restores the good kernel and restarts.
 set -u
 CACHE=/mnt/jmsc200a-cache
-BA=/dev/boot_a
+BA=/dev/jmsc200a-boot
 
 usage() { echo "usage: jmsc200a-kernel status | install NEW_BOOT_ML.IMG"; exit 2; }
 
@@ -33,7 +33,7 @@ cache_umount() {
 	return 0
 }
 
-write_boot_a() { # FILE
+write_boot() { # FILE
 	f=$1
 	sz=$(stat -c %s "$f")
 	[ "$sz" -gt 4096 ] && [ "$sz" -le $((24 * 1024 * 1024)) ] || { echo "image size $sz invalid"; return 1; }
@@ -64,6 +64,8 @@ status)
 	;;
 install)
 	[ $# = 2 ] || usage
+	[ -b "$BA" ] && [ "$(readlink "$BA")" = "/dev/$(/usr/local/sbin/jmsc200a-env inactive /dev/env)" ] ||
+		{ echo "boot slot mismatch"; exit 1; }
 	if [ "$MAIN" = 1 ] && [ ! -f /run/jmsc200a-boot-ok ]; then
 		echo "Boot not confirmed yet. Wait at least two minutes, then check systemctl status jmsc200a-boot-ok.service."
 		exit 1
@@ -84,7 +86,7 @@ install)
 		cache_umount; exit 1
 	fi
 	mkdir -p "$CDIR/good-kernel"
-	# stash the trial image and marker before boot_a is touched, so a crash
+	# stash the trial image and marker before the inactive boot partition is touched, so a crash
 	# at any point leaves either the old kernel confirmed or a repair pending
 	if ! { cp "$NEW" "$CDIR/trial.img.new" && sync && mv "$CDIR/trial.img.new" "$CDIR/trial.img"; }; then
 		echo "cannot save trial.img on cache"; cache_umount; exit 1
@@ -93,9 +95,9 @@ install)
 	if ! { printf '%s %s\n' "$md" "$sz" > "$CDIR/kernel-trial.new" && mv "$CDIR/kernel-trial.new" "$CDIR/kernel-trial" && sync; }; then
 		echo "cannot write the trial marker on cache"; rm -f "$CDIR/trial.img" "$CDIR/kernel-trial" "$CDIR/kernel-trial.new"; cache_umount; exit 1
 	fi
-	if ! write_boot_a "$CDIR/trial.img"; then
-		echo "writing boot_a failed; restoring the good kernel"
-		if write_boot_a "$GOOD"; then
+	if ! write_boot "$CDIR/trial.img"; then
+		echo "writing the inactive boot partition failed; restoring the good kernel"
+		if write_boot "$GOOD"; then
 			rm -f "$CDIR/kernel-trial" "$CDIR/trial.img"
 		else
 			echo "WARNING: could not restore the good kernel; leaving repair pending"
@@ -103,7 +105,7 @@ install)
 		cache_umount; exit 1
 	fi
 	cache_umount
-	echo "trial kernel written to boot_a ($sz bytes, md5 $md)"
+	echo "trial kernel written to the inactive boot partition ($sz bytes, md5 $md)"
 	echo "the good kernel stays on cache; if the new kernel does not start completely,"
 	echo "the rescue system restores it automatically."
 	echo "restart now to test it: reboot"

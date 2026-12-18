@@ -47,7 +47,8 @@ See [docs/INSTALL.md](docs/INSTALL.md) for the full guide.
 
 - A **Jio JMSC200A** that is **already unlocked and rooted** (adb as root, or `su`). This project
   does not cover unlocking or rooting. The installer refuses other models and locked boxes.
-- Android's **active slot must be `_b`** (the installer checks; see the [FAQ](#faq)).
+- Android must report a valid active slot (`_a` or `_b`) matching the boot settings.
+  Only the `_b`-active layout has been tested on hardware.
 - A **Windows 10/11 or Linux PC** with about 10 GB free disk space. `adb` is downloaded by the
   installer from Google if it is not installed.
 - An **Ethernet** connection for the box (Wi-Fi works after installation, see below).
@@ -89,8 +90,8 @@ power on
 ```
 
 - **Nothing that starts the box is ever written:** bootloader, TEE, factory and calibration data
-  stay untouched. Only `boot_a` (the unused Android slot), `cache`, `userdata` and the boot
-  settings (`env`) are used. Android itself (`boot_b`, `super`, `vbmeta`) is never modified.
+  stay untouched. Installation uses the inactive boot partition, `cache`, `userdata` and
+  the boot settings (`env`). The active Android boot partition, `super` and `vbmeta` stay intact.
 - **Verified backup first:** without a complete backup on your PC, checked file by file, the
   installer does not write anything.
 - **Your box's own settings:** the boot chain is added to your unit's own `env`, keeping its unlock
@@ -139,12 +140,11 @@ system as a community board rather than published here under their name. CoreELE
 Amlogic's vendor kernel, not mainline, and LibreELEC (mainline) needs hardware video decoding,
 which doesn't work yet.
 
-**Why must the active slot be `_b`?**
-Android has two copies of its boot partition, `boot_a` and `boot_b`, and runs from one of them
-(the "active slot"). Linux is installed into the **unused** one so Android stays intact as a fallback.
-This release always uses `boot_a`, so Android must be running from `_b`, which is how the tested
-units are. Boxes running from `_a` are refused by the installer instead of overwriting the slot
-Android needs. Support for `_a` boxes (using `boot_b` for Linux) is planned.
+**Which boot slot does Linux use?**
+The installer chooses the opposite partition automatically. If Android is running from
+`_a`, Linux uses `boot_b`; if Android uses `_b`, Linux uses `boot_a`. Don't switch slots
+manually. If the check reports conflicting slots, stop. If the backup no longer matches
+your box's boot images, keep it and make a fresh backup before installing.
 
 **Can I just flash files with fastboot?**
 No. The boot settings (`env`) are different on every unit and hold its unlock state; they must be

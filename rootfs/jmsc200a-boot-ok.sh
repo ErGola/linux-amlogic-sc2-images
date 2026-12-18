@@ -8,7 +8,7 @@ DEV=/dev/env
 [ -x "$E" ] || { echo "jmsc200a-boot-ok: $E missing"; exit 1; }
 
 # Confirm a trial kernel if one was pending: it only becomes the good kernel
-# when this system has booted completely with exactly that image in boot_a.
+# when this system has booted completely with exactly that image in the inactive boot partition.
 D=/mnt/jmsc200a-cache/debian/var/lib/jmsc200a
 CACHE=/mnt/jmsc200a-cache
 if [ -b /dev/cache ]; then
@@ -28,7 +28,7 @@ if [ -b /dev/cache ]; then
 			exit 1
 		fi
 		read -r want_md want_sz < "$D/kernel-trial"
-		cur_md=$(dd if=/dev/boot_a bs=1M skip=24 count=25 2>/dev/null | head -c "${want_sz:-0}" | md5sum | cut -d' ' -f1)
+		cur_md=$(dd if=/dev/jmsc200a-boot bs=1M skip=24 count=25 2>/dev/null | head -c "${want_sz:-0}" | md5sum | cut -d' ' -f1)
 		if [ -n "${want_md:-}" ] && [ "$cur_md" = "$want_md" ] && [ -f "$D/trial.img" ] &&
 		   [ "$(md5sum < "$D/trial.img" | cut -d' ' -f1)" = "$want_md" ]; then
 			if cp "$D/trial.img" "$D/good-kernel/boot-ml.img.new" && sync && \

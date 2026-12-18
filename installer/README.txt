@@ -12,7 +12,8 @@ user data (apps, logins, files in Android).
 What you need
 -------------
 - A Jio JMSC200A that is already unlocked and rooted (not covered here),
-  with active slot _b (the installer checks this).
+  with a detectable active Android slot. The installer selects the opposite
+  boot partition automatically. Only active _b has been tested on hardware.
 - A Windows 10/11 or Linux PC, a USB cable (or the box on your network),
   about 10 GB free disk space on the PC.
 - An Ethernet cable from the box to your router (recommended).
