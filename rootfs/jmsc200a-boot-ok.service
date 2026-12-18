@@ -1,12 +1,8 @@
 [Unit]
-Description=Mark this boot as good (reset the U-Boot boot counter)
+Description=jmsc200a: mark this boot as good (reset the U-Boot boot counter)
 After=multi-user.target
-Wants=network-online.target
+ConditionPathExists=!/run/jmsc200a-boot-ok
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/jmsc200a-boot-ok
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target

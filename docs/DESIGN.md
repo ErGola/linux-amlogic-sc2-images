@@ -28,8 +28,11 @@ has to be built at installation, except the Wi-Fi/Bluetooth firmware (see FIRMWA
 ## Boot chain (every power-on)
 
 The U-Boot `env` gets `bootcmd = run linux_boot; run storeboot`. `linux_boot` keeps a counter
-`linux_tries`; `jmsc200a-boot-ok.service` resets it to 0 once the main system has started
-completely. As implemented in `tools/env-reference/mknative_env.py` and, byte-identical, in
+`linux_tries`; `jmsc200a-boot-ok.timer` triggers confirmation after two minutes of uptime.
+`jmsc200a-boot-ok.service` runs after `multi-user.target` and resets the counter to 0.
+If a trial is pending, only attempts 1 and 2 can confirm it; the fallback leaves the
+marker and counter intact so the next restart reaches rescue.
+As implemented in `tools/env-reference/mknative_env.py` and, byte-identical, in
 `jmsc200a-env native` (which the installer runs on the box):
 
 | `linux_tries` at power-on | sets | kernel | system |

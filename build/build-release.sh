@@ -26,7 +26,7 @@ rm -rf "$T"; mkdir -p "$T"
 REPO=$W/src
 rm -rf "$REPO"; mkdir -p "$REPO"
 ( cd "$SRC" && tar --exclude=.git -cf - . ) | tar -C "$REPO" -xf -
-find "$REPO" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.conf' -o -name '*.c' \
+find "$REPO" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.timer' -o -name '*.conf' -o -name '*.c' \
 	-o -name '*.py' -o -name init -o -name MODES -o -name modules.order \) -exec sed -i 's/\r$//' {} +
 
 log "static arm64 tools"
@@ -44,6 +44,13 @@ else
 	bash "$REPO/build/build-rootfs.sh" "$REPO" "$K" "$T" "$W/rootfs"
 fi
 
+for root in "$W/rootfs/main" "$W/rootfs/rescue"; do
+	[ ! -s "$root/etc/machine-id" ] || { echo "machine-id in $root"; exit 1; }
+	if find "$root" \( -name authorized_keys -o -name 'ssh_host_*_key' -o -name 'id_ed25519' \
+		-o -name 'rtl8822*' -o -name 'rtw8822*bin' \) -print -quit | grep -q .; then
+		echo "unexpected keys or device firmware in $root"; exit 1
+	fi
+done
 log "boot-ml.img (mainline kernel + initramfs)"
 # initramfs = init + MODES + modules.order from this repository, the btrfs
 # module stack from the kernel's modules tar, BusyBox from Debian, and
@@ -101,7 +108,9 @@ mkdir -p "$MNT/debian/var/lib/jmsc200a/payload"
 rsync -a --numeric-ids "$P/" "$MNT/debian/var/lib/jmsc200a/payload/"
 [ -x "$MNT/debian/sbin/init" ] || { echo "rescue root has no /sbin/init"; exit 1; }
 [ ! -e "$MNT/debian/root/.ssh/authorized_keys" ] || { echo "key in rescue root"; exit 1; }
-ls "$MNT/debian/var/lib/jmsc200a/payload" | grep -E 'rtw|rtl' && { echo "firmware in payload"; exit 1; }
+for f in "$MNT/debian/var/lib/jmsc200a/payload/"*; do
+	case "${f##*/}" in *rtw*|*rtl*) echo "firmware in payload"; exit 1 ;; esac
+done
 df -m "$MNT" | tail -1
 sync; umount "$MNT"; trap - EXIT
 e2fsck -fn "$IMG" >/dev/null

@@ -23,6 +23,9 @@ Not affiliated with, endorsed by or supported by Jio, Amlogic, Realtek or the De
 "Debian" is a registered trademark of Software in the Public Interest, Inc.; this is an unofficial,
 Debian-based system.
 
+**Release status:** 0.1.0-beta1 is undergoing hardware testing. The steps below apply to
+the packaged installer once published.
+
 ## Quick start
 
 1. Check that you have what's needed (next section).
@@ -38,7 +41,7 @@ Debian-based system.
    Linux has started.
 6. Log in: `ssh <your user>@jmsc200a.local`, or with a USB keyboard on the TV.
 
-The full guide with screenshots of each step's output is in [docs/INSTALL.md](docs/INSTALL.md).
+See [docs/INSTALL.md](docs/INSTALL.md) for the full guide.
 
 ## What you need
 
@@ -92,7 +95,8 @@ power on
   installer does not write anything.
 - **Your box's own settings:** the boot chain is added to your unit's own `env`, keeping its unlock
   state; both copies are written, read back and compared before the box restarts.
-- **Kernel updates are tried first** and become the "good" kernel only after a complete boot.
+- **Kernel updates are tried first.** Leave the box powered on for at least two minutes
+  after each start. An earlier restart counts as a failed attempt.
 - **Snapshots:** the system lives on btrfs; a snapshot is taken before every `apt` run and daily,
   and you can roll back from Linux or the rescue system without touching `/home`.
 - **Back to stock:** the installer's *Return to stock Android* option writes your backup back and

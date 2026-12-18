@@ -367,12 +367,27 @@ function Step-Stage1 {
 }
 
 function Test-Port([string]$h, [int]$port) {
+	foreach ($family in @("InterNetwork", "InterNetworkV6")) {
+		$c = $null
+		try {
+			$c = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]$family)
+			$r = $c.BeginConnect($h, $port, $null, $null)
+			if ($r.AsyncWaitHandle.WaitOne(1500)) {
+				$c.EndConnect($r)
+				return $true
+			}
+		} catch { } finally { if ($c) { $c.Close() } }
+	}
+	# Windows' ssh also finds the box over IPv6 / mDNS when .NET does not
+	# (e.g. a direct cable without DHCP); any SSH answer means it is up
+	if ($h -notin @("jmsc200a.local", "jmsc200a-rescue.local")) { return $false }
+	$ssh = Get-Command ssh.exe -ErrorAction SilentlyContinue
+	if (-not $ssh -or $port -ne 22) { return $false }
+	$old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 	try {
-		$c = New-Object Net.Sockets.TcpClient
-		$r = $c.BeginConnect($h, $port, $null, $null)
-		$ok = $r.AsyncWaitHandle.WaitOne(1500) -and $c.Connected
-		$c.Close(); return $ok
-	} catch { return $false }
+		$o = & $ssh.Source -F NUL -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=NUL -o PreferredAuthentications=none "probe@$h" exit 2>&1 | ForEach-Object { "$_" }
+		return [bool]($o -match 'Permission denied|Host key verification failed')
+	} finally { $ErrorActionPreference = $old }
 }
 
 function Wait-Linux {

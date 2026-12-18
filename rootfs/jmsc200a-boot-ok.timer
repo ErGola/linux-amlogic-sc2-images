@@ -1,0 +1,10 @@
+[Unit]
+Description=jmsc200a: mark this boot as good after 2 minutes of running
+# Earlier restarts count as failed attempts (docs/RECOVERY.md).
+
+[Timer]
+OnBootSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -8,7 +8,9 @@ to the next fallback by itself.
 
 ## The boot ladder
 
-Every power-on counts. Linux resets the counter once it has started completely.
+Every power-on counts. The main system confirms a boot only after reaching multi-user
+mode and at least two minutes of uptime. Restarting earlier counts as another attempt,
+even if a login prompt was visible. Never interrupt an installation or update.
 
 | Attempt | What starts |
 |---|---|
@@ -36,7 +38,8 @@ until you leave it with `jmsc200a-boot linux` or a rollback.
 1. Power-cycle the box. The fallback kernel is tried on the 3rd attempt, the rescue system on the
    4th. Wait 3 minutes after each power-on: the rescue system answers as `jmsc200a-rescue.local`
    or shows a login on the TV. Once it is up, it stays the system started on power-on.
-2. If a kernel update was on trial (`jmsc200a-kernel install`), the rescue system restores the good
+2. If a kernel update was on trial (`jmsc200a-kernel install`), a working fallback on the
+   third attempt leaves the trial pending. Restart once more. The rescue system restores the good
    kernel automatically and restarts into Linux. Nothing to do; the reason is in
    `/var/log/jmsc200a-trial.log` on the rescue system.
 3. Otherwise log in to the rescue system: `ssh root@jmsc200a-rescue.local` (password: the one you

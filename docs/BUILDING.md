@@ -35,7 +35,9 @@ sudo build/build-release.sh VERSION KERNEL_DIR WORK_DIR OUT_DIR
 It builds the static arm64 tools (`jmsc200a-env`, `jmsc200a-fw`, `jmsc200a-subvol`), `boot-ml.img`
 (kernel + initramfs), the Debian 13 root filesystems with debootstrap (`build-rootfs.sh`), the
 stage-2 payload, `rescue.img` and finally `OUT_DIR/jmsc200a-linux-VERSION.zip` with `SHA256SUMS`.
-`REUSE_ROOTFS=1` keeps already built root filesystems and only refreshes this project's scripts.
+`REUSE_ROOTFS=1` refreshes project scripts, tools, systemd units and login banners in
+the cached roots. Only use it with pristine build roots and the same kernel and modules.
+Rebuild from scratch after changing packages, kernel files or base configuration.
 
 The root filesystems contain no keys, passwords, fixed addresses or firmware: the user account,
 SSH host keys and firmware are created on each box.

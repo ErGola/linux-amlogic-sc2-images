@@ -64,12 +64,20 @@ status)
 	;;
 install)
 	[ $# = 2 ] || usage
+	if [ "$MAIN" = 1 ] && [ ! -f /run/jmsc200a-boot-ok ]; then
+		echo "Boot not confirmed yet. Wait at least two minutes, then check systemctl status jmsc200a-boot-ok.service."
+		exit 1
+	fi
 	NEW=$2
 	[ -f "$NEW" ] || { echo "no such file: $NEW"; exit 1; }
 	sz=$(stat -c %s "$NEW")
 	[ "$sz" -gt 4096 ] && [ "$sz" -le $((24 * 1024 * 1024)) ] || { echo "image size $sz invalid (max 24 MiB)"; exit 1; }
 	head -c 8 "$NEW" | grep -q 'ANDROID!' || { echo "not an Android boot image (no ANDROID! header)"; exit 1; }
 	cache_mount || { echo "cannot access the cache partition"; exit 1; }
+	if [ -f "$CDIR/kernel-trial" ]; then
+		echo "A trial is already pending; reboot before installing another kernel."
+		cache_umount; exit 1
+	fi
 	GOOD=$CDIR/good-kernel/boot-ml.img
 	if [ ! -f "$GOOD" ]; then
 		echo "no good kernel recorded on cache ($GOOD missing); refusing"
@@ -87,8 +95,11 @@ install)
 	fi
 	if ! write_boot_a "$CDIR/trial.img"; then
 		echo "writing boot_a failed; restoring the good kernel"
-		write_boot_a "$GOOD" || echo "WARNING: could not restore the good kernel; the rescue system will"
-		rm -f "$CDIR/kernel-trial" "$CDIR/trial.img"
+		if write_boot_a "$GOOD"; then
+			rm -f "$CDIR/kernel-trial" "$CDIR/trial.img"
+		else
+			echo "WARNING: could not restore the good kernel; leaving repair pending"
+		fi
 		cache_umount; exit 1
 	fi
 	cache_umount

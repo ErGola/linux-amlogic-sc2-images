@@ -100,13 +100,6 @@ ln -sf /etc/systemd/system/jmsc200a-ssh-keys.service \
 mkdir -p "$B/etc/systemd/system.conf.d" "$B/etc/systemd/system/multi-user.target.wants"
 printf '[Manager]\nRuntimeWatchdogSec=30s\n' > "$B/etc/systemd/system.conf.d/watchdog.conf"
 ln -sf /usr/share/zoneinfo/Etc/UTC "$B/etc/localtime"; echo Etc/UTC > "$B/etc/timezone"
-# login screen on the TV shows where to connect
-cat > "$B/etc/issue" <<'EOF'
-Debian GNU/Linux 13 for the JMSC200A (unofficial) - \n
-IP address: \4   (SSH: ssh <user>@\4  or  ssh <user>@\n.local)
-
-EOF
-
 log "kernel modules"
 mkdir -p "$B/lib/modules"
 for t in "$K"/modules-*.tar.gz; do tar -C "$B/lib/modules" -xzf "$t"; done

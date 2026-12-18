@@ -35,7 +35,8 @@ sudo reboot
 restart:
 
 1. the new kernel boots;
-2. if Linux starts completely, it becomes the **good kernel** (copy on `cache`);
+2. after multi-user mode and at least two minutes of uptime on the trial kernel, it
+   becomes the **good kernel** (copy on `cache`). Check with `sudo jmsc200a-kernel status`;
 3. if it does not, the next power-cycles use the fallback kernel and then the rescue system, which
    puts the good kernel back into `boot_a`, resets the boot counter and restarts.
 
