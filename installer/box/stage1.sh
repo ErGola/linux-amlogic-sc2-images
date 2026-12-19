@@ -24,7 +24,10 @@ step() { echo "== $*"; }
 
 step "box"
 [ "$(id -u)" = 0 ] || fail "not running as root"
-[ "$(getprop ro.product.model)" = JMSC200A ] || fail "not a JMSC200A"
+case "$(getprop ro.product.model)" in
+JMSC200A|JMSB200A) ;;
+*) fail "not a JMSC200A/JMSB200A" ;;
+esac
 [ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail "bootloader not unlocked"
 for p in boot_a boot_b cache env userdata; do [ -b "$BN/$p" ] || fail "partition $p missing"; done
 [ "$(blockdev --getsize64 $BN/cache)" = 1610612736 ] || fail "cache is not 1536 MiB"
@@ -119,6 +122,7 @@ dd if=/dev/zero of="$BN/$BOOT" bs=1M seek=56 count=8 conv=notrunc 2>/dev/null
 sync
 
 step "cache: rescue system"
+[ -x /debug_ramdisk/magisk ] && { /debug_ramdisk/magisk --stop 2>/dev/null || true; sleep 1; }
 grep -q " /cache " /proc/mounts && { umount /cache || fail "cannot unmount /cache (restart Android and try again)"; }
 grep -q " /cache " /proc/mounts && fail "/cache still mounted"
 RSZ=$(stat -c %s rescue.img)

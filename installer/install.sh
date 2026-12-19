@@ -88,13 +88,14 @@ select_box() {
 	done
 	m=$(adb_ shell getprop ro.product.model | tr -d '\r')
 	ok "connected: $SERIAL ($m)"
-	[ "$m" = JMSC200A ] || die "this device is '$m', not a JMSC200A"
+	case "$m" in JMSC200A|JMSB200A) ;; *) die "this device is '$m', not a JMSC200A/JMSB200A" ;; esac
 }
 
 find_root() {
 	head_ "Root access"
 	if [ "$(adb_ shell id -u | tr -d '\r')" = 0 ]; then ROOTMODE=direct; ok "adb runs as root"; return; fi
 	if [ "$(adb_ shell "su -c 'id -u' 2>/dev/null" | tr -d '\r')" = 0 ]; then ROOTMODE=su; ok "root through su"; return; fi
+	if [ "$(adb_ shell "/debug_ramdisk/su -c 'id -u' 2>/dev/null" | tr -d '\r')" = 0 ]; then ROOTMODE=debug_su; ok "root through /debug_ramdisk/su"; return; fi
 	if [ -n "$ROOTJAR" ]; then
 		adb_ push "$ROOTJAR" /data/local/tmp/jmsc200a-root.jar >/dev/null
 		if [ "$(adb_ shell "CLASSPATH=/data/local/tmp/jmsc200a-root.jar /system/bin/app_process / RootShell2 -c 'id -u'" | tr -d '\r')" = 0 ]; then
@@ -111,6 +112,7 @@ root() {
 	case $ROOTMODE in
 	direct) c="sh $D/_run.sh" ;;
 	su) c="su -c 'sh $D/_run.sh'" ;;
+	debug_su) c="/debug_ramdisk/su -c 'sh $D/_run.sh'" ;;
 	jar) c="CLASSPATH=/data/local/tmp/jmsc200a-root.jar /system/bin/app_process / RootShell2 -c 'sh $D/_run.sh'" ;;
 	esac
 	if [ "${2:-}" = quiet ]; then

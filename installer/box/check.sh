@@ -18,7 +18,10 @@ say() { echo "$1 $2"; [ "$1" = FAIL ] && fails=$((fails + 1)); return 0; }
 
 # 2. model
 m=$(getprop ro.product.model)
-[ "$m" = JMSC200A ] && say PASS "model: $m" || say FAIL "model: '$m' is not a JMSC200A"
+case "$m" in
+JMSC200A|JMSB200A) say PASS "model: $m" ;;
+*) say FAIL "model: '$m' is not a JMSC200A/JMSB200A" ;;
+esac
 say INFO "device: $(getprop ro.product.device), hardware id: $(getprop ro.boot.hardwareid)"
 
 # 3. firmware version (the two seen builds are tested; others allowed with a warning)
